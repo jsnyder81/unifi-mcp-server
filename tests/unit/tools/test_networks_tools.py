@@ -123,6 +123,14 @@ def make_integration_network(name, vlan_id, management, device_id=None, network_
     return network
 
 
+def dhcp_record(dhcp_configuration):
+    """A full integration network record with the given DHCP configuration."""
+    ipv4 = {"hostIpAddress": "10.0.0.1", "prefixLength": 24, "autoScaleEnabled": False}
+    if dhcp_configuration is not None:
+        ipv4["dhcpConfiguration"] = dhcp_configuration
+    return {"id": "uuid-net", "ipv4Configuration": ipv4}
+
+
 class TestGetNetworkDetailsRouter:
     """``get_network_details`` reports which device routes the network."""
 
@@ -130,9 +138,10 @@ class TestGetNetworkDetailsRouter:
     async def test_gateway_router(self, mock_settings):
         legacy = {"data": [make_network(network_id="net-1", name="Office", vlan_id=10)]}
         integration = {"data": [make_integration_network("Office", 10, "GATEWAY")]}
+        full = dhcp_record({"mode": "SERVER", "ipAddressRange": {"start": "a", "stop": "b"}})
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([legacy, integration])
+            mock_client_class.return_value = create_mock_client([legacy, integration, full])
             result = await get_network_details("site-1", "net-1", mock_settings)
 
         assert result["router"] == {
@@ -144,6 +153,8 @@ class TestGetNetworkDetailsRouter:
             "network_id": "uuid-net",
         }
         assert "router_error" not in result
+        assert result["dhcp_mode"] == "server"
+        assert result["dhcp_relay_servers"] == []
 
     @pytest.mark.asyncio
     async def test_switch_router_names_the_switch(self, mock_settings):
@@ -158,10 +169,16 @@ class TestGetNetworkDetailsRouter:
             ]
         }
 
+        full = dhcp_record({"mode": "RELAY", "dhcpServerIpAddresses": ["10.0.0.5", "10.0.0.6"]})
+
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([legacy, integration, devices])
+            mock_client_class.return_value = create_mock_client(
+                [legacy, integration, devices, full]
+            )
             result = await get_network_details("site-1", "net-1", mock_settings)
 
+        assert result["dhcp_mode"] == "relay"
+        assert result["dhcp_relay_servers"] == ["10.0.0.5", "10.0.0.6"]
         router = result["router"]
         assert router["type"] == "switch"
         assert router["device_id"] == "uuid-sw"
@@ -205,11 +222,40 @@ class TestGetNetworkDetailsRouter:
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
             mock_client_class.return_value = create_mock_client(
-                [{"data": [legacy_record]}, integration]
+                [{"data": [legacy_record]}, integration, dhcp_record(None)]
             )
             result = await get_network_details("site-1", "net-1", mock_settings)
 
         assert result["router"]["type"] == "gateway"
+        assert result["dhcp_mode"] == "off"
+
+    @pytest.mark.asyncio
+    async def test_third_party_router_skips_dhcp_lookup(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="ISP", vlan_id=40)]}
+        integration = {"data": [make_integration_network("ISP", 40, "UNMANAGED")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            client = create_mock_client([legacy, integration])
+            mock_client_class.return_value = client
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["dhcp_mode"] is None
+        assert client.get.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_dhcp_lookup_failure_keeps_router(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="Office", vlan_id=10)]}
+        integration = {"data": [make_integration_network("Office", 10, "GATEWAY")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client(
+                [legacy, integration, APIError("500", status_code=500)]
+            )
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["router"]["type"] == "gateway"
+        assert result["dhcp_mode"] is None
+        assert result["dhcp_relay_servers"] == []
 
     @pytest.mark.asyncio
     async def test_integration_failure_keeps_legacy_details(self, mock_settings):

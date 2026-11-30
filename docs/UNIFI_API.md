@@ -774,7 +774,7 @@ Endpoints for creating, updating, deleting, and inspecting network configuration
 > - `isolationEnabled` on `GATEWAY` and `SWITCH` networks is the UI's "Isolate Network". It has not been verified on hardware. `clientIsolationEnabled` on WiFi Broadcasts remains the SSID-level setting.
 > - v1 network IDs are UUIDs and differ from the legacy `rest/networkconf` `_id`. `get_network_details` matches the two on name and VLAN.
 > - The legacy REST API (`/rest/networkconf`) uses `"vlan"` (not `"vlan_id"`) for the VLAN number, and its `purpose` is **immutable after creation**.
-> - MCP coverage: `get_network_details` and `list_vlans` read the router from `GET /networks`; `create_network` posts `SWITCH` and `UNMANAGED` networks and `update_network` moves a network between router types with `GET` + `PUT /networks/{networkId}` (`router` argument on both). The other gateway-only fields (zone, mDNS, internet access, IPv6, DHCP relay) are carried over but not settable yet.
+> - MCP coverage: `get_network_details` and `list_vlans` read the router from `GET /networks`; `create_network` posts `SWITCH` and `UNMANAGED` networks and `update_network` moves a network between router types with `GET` + `PUT /networks/{networkId}` (`router` argument on both). DHCP relay (`dhcpConfiguration.mode: RELAY`) is settable on both through `dhcp_mode` and `dhcp_relay_servers`; a gateway network with relay is created through this API instead of the legacy one, and `get_network_details` reports `dhcp_mode` from `GET /networks/{networkId}`. The other gateway-only fields (zone, mDNS, internet access, IPv6) are carried over but not settable yet.
 
 ### List Networks
 

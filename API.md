@@ -1474,6 +1474,8 @@ Object containing network configuration and a `router` object:
 
 `router` comes from the integration API (`GET /v1/sites/{siteId}/networks`) and is matched to the legacy record on name and VLAN. If the integration API cannot answer, `router` is `null` and `router_error` says why.
 
+For gateway- and switch-routed networks the tool also reads the full integration record and adds `dhcp_mode` (`server`, `relay` or `off`) and `dhcp_relay_servers`. Both are `null`/empty for third-party networks or when that read fails. The legacy `dhcpd_*` fields describe only a DHCP server.
+
 **Example:**
 
 ```python
@@ -1500,7 +1502,9 @@ result = await mcp.call_tool("get_network_details", {
     "device_name": "Core Switch",
     "device_mac": "bb:bb:bb:bb:bb:bb",
     "network_id": "8c2d6f0a-2222-4333-8444-a55566667777"
-  }
+  },
+  "dhcp_mode": "relay",
+  "dhcp_relay_servers": ["10.0.0.5"]
 }
 ```
 
@@ -2587,7 +2591,7 @@ networks = await mcp.call_tool("get_zone_networks", {
 
 Create a new network/VLAN and choose which device routes it.
 
-**Parameters:** `site_id`, `name`, `vlan_id`, `subnet`, `router`, `purpose`, `dhcp_enabled`, DHCP settings, **`confirm`**, **`dry_run`**
+**Parameters:** `site_id`, `name`, `vlan_id`, `subnet`, `router`, `purpose`, `dhcp_enabled`, DHCP settings, `dhcp_mode`, `dhcp_relay_servers`, **`confirm`**, **`dry_run`**
 
 `router` matches the Router menu in the UniFi UI:
 
@@ -2596,6 +2600,19 @@ Create a new network/VLAN and choose which device routes it.
 | `gateway` (default) | The UniFi gateway | Legacy `rest/networkconf` | Unchanged behaviour. `subnet` is required; every `purpose` and DHCP option applies |
 | `third_party` | A router outside UniFi; UniFi only carries the VLAN | Integration `POST /v1/sites/{siteId}/networks`, `management: UNMANAGED` | Do not pass `subnet`, DHCP ranges, DNS or `domain_name`. `purpose` must stay `corporate` |
 | A switch's device ID or MAC | That Layer 3 switch | Integration API, `management: SWITCH` | `subnet` is the switch's address (`10.0.30.1/24`; a network address gives the switch the first host). DHCP runs on the switch; the range defaults to the rest of the subnet. `purpose` must be `corporate` |
+
+**DHCP relay.** `dhcp_mode="relay"` with `dhcp_relay_servers` (a list of IPv4 servers; giving the list alone implies relay) relays DHCP instead of running a DHCP server. It works on gateway- and switch-routed networks. A gateway network with relay is created through the integration API (`management: GATEWAY`) rather than the legacy API, so `purpose` must be `corporate`, and internet access is on with isolation and cellular backup off. Relay refuses `dhcp_start`, `dhcp_stop`, DNS and `domain_name`, and a third-party network refuses both relay arguments.
+
+```python
+await mcp.call_tool("create_network", {
+    "site_id": "default",
+    "name": "Printers",
+    "vlan_id": 70,
+    "subnet": "10.0.70.1/24",
+    "dhcp_relay_servers": ["10.0.0.5", "10.0.0.6"],
+    "dry_run": True
+})
+```
 
 The integration API paths take VLAN 2-4009, reply with the integration record (camelCase) plus a `router` summary, and need UniFi Network 11.0 or later. A dry run returns the planned body without calling the controller; given a MAC, it leaves `deviceId` unset and resolves it at run time. The controller rejects a switch that cannot route at Layer 3. These paths are verified against the 11.1.58 spec and mocks, not on hardware.
 
@@ -2614,7 +2631,7 @@ await mcp.call_tool("create_network", {
 
 Modify a network, or move it to another router. Requires `confirm=True`.
 
-**Parameters:** `site_id`, `network_id`, `name`, `vlan_id`, `subnet`, DHCP settings, `router`, **`confirm`**, **`dry_run`**
+**Parameters:** `site_id`, `network_id`, `name`, `vlan_id`, `subnet`, DHCP settings, `router`, `dhcp_mode`, `dhcp_relay_servers`, **`confirm`**, **`dry_run`**
 
 `router` takes the same values as on `create_network`. Without `router` it updates the legacy record as before. With `router` it moves the network to that router through `PUT /v1/sites/{siteId}/networks/{id}`, applying `name`, `vlan_id`, `subnet` and the DHCP arguments in the same request:
 
@@ -2622,6 +2639,8 @@ Modify a network, or move it to another router. Requires `confirm=True`.
 - Moving a third-party network to the gateway or a switch needs `subnet`. Moving to a third-party router refuses subnet and DHCP arguments.
 - A dry run makes the GET requests and returns `current_router`, the `endpoint` and the `would_update` body, without writing.
 - The reply is the integration record with `router` and `previous_router` summaries.
+
+**DHCP relay.** `dhcp_mode` and `dhcp_relay_servers` switch a gateway- or switch-routed network between a DHCP server and relay, or replace the relay servers. They always take the integration API path above; without `router`, the network keeps its router. Moving a network to another router keeps relay. Going back from relay to a server needs `dhcp_start` and `dhcp_stop` (or a `subnet`), because a relay network has no range. A third-party network refuses both arguments.
 
 Verified against the 11.1.58 spec and mocks only. The controller may refuse some moves, so dry-run first.
 

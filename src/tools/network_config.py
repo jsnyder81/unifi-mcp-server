@@ -56,6 +56,7 @@ def _ipv4_configuration_from_subnet(
     domain_name: str | None,
     *,
     gateway: bool = False,
+    relay_servers: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build the ``ipv4Configuration`` of a switch- or gateway-routed network.
 
@@ -69,6 +70,8 @@ def _ipv4_configuration_from_subnet(
         domain_name: Domain name handed out by DHCP
         gateway: Build the gateway variant, whose DHCP server also needs
             ``pingConflictDetectionEnabled``
+        relay_servers: Relay DHCP to these servers (``mode: RELAY``) instead of
+            running a DHCP server; the range, DNS and domain are then unused
 
     Returns:
         The ``Switch Managed`` or ``Gateway Managed IPv4 Configuration`` object
@@ -97,6 +100,9 @@ def _ipv4_configuration_from_subnet(
         "prefixLength": network.prefixlen,
     }
     if not dhcp_enabled:
+        return config
+    if relay_servers:
+        config["dhcpConfiguration"] = {"mode": "RELAY", "dhcpServerIpAddresses": relay_servers}
         return config
 
     first = network.network_address + 1
@@ -128,6 +134,87 @@ def _ipv4_configuration_from_subnet(
         dhcp["domainName"] = domain_name
     config["dhcpConfiguration"] = dhcp
     return config
+
+
+def _resolve_dhcp_mode(
+    dhcp_mode: str | None,
+    relay_servers: list[str] | None,
+    *,
+    current_dhcp: dict[str, Any] | None,
+    dhcp_enabled: bool | None,
+    dhcp_start: str | None,
+    dhcp_stop: str | None,
+    dns_servers: list[str],
+    domain_name: str | None,
+) -> tuple[str, list[str]]:
+    """Work out and check the DHCP mode of a gateway- or switch-routed network.
+
+    Args:
+        dhcp_mode: ``"server"``, ``"relay"``, or None to keep the current mode
+            (``server`` for a new network, or when ``relay_servers`` implies relay)
+        relay_servers: DHCP servers to relay to; giving them implies ``relay``
+        current_dhcp: The network's current integration ``dhcpConfiguration``
+        dhcp_enabled: The ``dhcp_enabled`` argument
+        dhcp_start: The ``dhcp_start`` argument
+        dhcp_stop: The ``dhcp_stop`` argument
+        dns_servers: The DHCP DNS arguments
+        domain_name: The ``domain_name`` argument
+
+    Returns:
+        ``(mode, relay_servers)``: mode is ``server`` or ``relay``, and the
+        server list is empty for ``server``
+
+    Raises:
+        ValidationError: If the mode, the servers or the other DHCP arguments
+            do not fit together
+    """
+    explicit = dhcp_mode.strip().lower() if dhcp_mode else None
+    if explicit not in (None, "server", "relay"):
+        raise ValidationError(f"Invalid dhcp_mode '{dhcp_mode}'. Must be 'server' or 'relay'")
+    if explicit is None and relay_servers:
+        explicit = "relay"
+    current_mode = None
+    if current_dhcp:
+        current_mode = "relay" if str(current_dhcp.get("mode", "")).upper() == "RELAY" else "server"
+    mode = explicit or current_mode or "server"
+
+    if mode == "server":
+        if relay_servers:
+            raise ValidationError("dhcp_relay_servers needs dhcp_mode='relay'")
+        return mode, []
+
+    if dhcp_enabled is False:
+        raise ValidationError(
+            "dhcp_enabled=False turns DHCP off; DHCP relay needs DHCP on. Drop one of the two"
+        )
+    server_only = {
+        "dhcp_start": dhcp_start,
+        "dhcp_stop": dhcp_stop,
+        "dhcp_dns": dns_servers or None,
+        "domain_name": domain_name,
+    }
+    given = [key for key, value in server_only.items() if value]
+    if given:
+        raise ValidationError(
+            f"{', '.join(given)} apply to a DHCP server, not to DHCP relay; set them on "
+            "the relay target"
+        )
+    if relay_servers is not None:
+        servers = list(relay_servers)
+    elif current_mode == "relay" and current_dhcp:
+        servers = list(current_dhcp.get("dhcpServerIpAddresses") or [])
+    else:
+        servers = []
+    if not servers:
+        raise ValidationError("DHCP relay needs at least one server in dhcp_relay_servers")
+    for server in servers:
+        try:
+            address = ipaddress.ip_address(server)
+        except ValueError as exc:
+            raise ValidationError(f"Invalid DHCP relay server '{server}': {exc}") from exc
+        if address.version != 4:
+            raise ValidationError(f"DHCP relay server '{server}' must be an IPv4 address")
+    return mode, servers
 
 
 async def _resolve_routing_switch(
@@ -182,6 +269,8 @@ async def create_network(
     dhcp_dns_3: str | None = None,
     dhcp_dns_4: str | None = None,
     domain_name: str | None = None,
+    dhcp_mode: str | None = None,
+    dhcp_relay_servers: list[str] | None = None,
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
@@ -200,10 +289,18 @@ async def create_network(
       network; ``subnet`` is the switch's address on it. ``purpose`` must be
       ``corporate``. The controller rejects a switch without Layer 3 routing.
 
-    Third-party and switch routers use ``POST /v1/sites/{siteId}/networks``
-    (UniFi Network API 11.0+), allow VLAN 2-4009 and return the integration
-    API record (camelCase) with a ``router`` summary added. Verified against
-    the 11.1.58 spec and mocks only, not on hardware.
+    ``dhcp_mode="relay"`` (or just ``dhcp_relay_servers``) relays DHCP to
+    other servers instead of running a DHCP server, on a gateway- or
+    switch-routed network. A gateway network with relay is created through
+    the integration API too (``management: GATEWAY``, ``purpose`` must be
+    ``corporate``, internet access on, isolation and cellular backup off).
+    Relay refuses ``dhcp_start``, ``dhcp_stop``, DNS and ``domain_name``.
+
+    Third-party, switch and relay networks use
+    ``POST /v1/sites/{siteId}/networks`` (UniFi Network API 11.0+), allow
+    VLAN 2-4009 and return the integration API record (camelCase) with a
+    ``router`` summary added. Verified against the 11.1.58 spec and mocks
+    only, not on hardware.
 
     Args:
         site_id: Site identifier
@@ -222,6 +319,8 @@ async def create_network(
         dhcp_dns_3: Tertiary DNS server
         dhcp_dns_4: Quaternary DNS server
         domain_name: Domain name for DHCP
+        dhcp_mode: "server" (default) or "relay"
+        dhcp_relay_servers: IPv4 DHCP servers to relay to; implies "relay"
         confirm: Confirmation flag (must be True to execute)
         dry_run: If True, validate but don't create the network
 
@@ -243,7 +342,30 @@ async def create_network(
             "router='switch' needs the switch itself: pass its device ID or MAC address"
         )
     router_type = _ROUTER_ALIASES.get(router_key.lower(), "switch")
-    if router_type != _ROUTER_GATEWAY:
+    dns_servers = [d for d in (dhcp_dns_1, dhcp_dns_2, dhcp_dns_3, dhcp_dns_4) if d]
+    relay_servers: list[str] = []
+    if router_type == _ROUTER_THIRD_PARTY:
+        if dhcp_mode is not None or dhcp_relay_servers:
+            raise ValidationError(
+                "dhcp_mode and dhcp_relay_servers cannot be set when a third-party router "
+                "routes the network; configure DHCP on that router"
+            )
+    elif dhcp_enabled:
+        _mode, relay_servers = _resolve_dhcp_mode(
+            dhcp_mode,
+            dhcp_relay_servers,
+            current_dhcp=None,
+            dhcp_enabled=dhcp_enabled,
+            dhcp_start=dhcp_start,
+            dhcp_stop=dhcp_stop,
+            dns_servers=dns_servers,
+            domain_name=domain_name,
+        )
+    elif dhcp_relay_servers or (dhcp_mode or "").strip().lower() == "relay":
+        raise ValidationError(
+            "dhcp_enabled=False turns DHCP off; DHCP relay needs DHCP on. Drop one of the two"
+        )
+    if router_type != _ROUTER_GATEWAY or relay_servers:
         return await _create_integration_network(
             site_id=site_id,
             name=name,
@@ -256,8 +378,9 @@ async def create_network(
             dhcp_enabled=dhcp_enabled,
             dhcp_start=dhcp_start,
             dhcp_stop=dhcp_stop,
-            dns_servers=[d for d in (dhcp_dns_1, dhcp_dns_2, dhcp_dns_3, dhcp_dns_4) if d],
+            dns_servers=dns_servers,
             domain_name=domain_name,
+            relay_servers=relay_servers,
             dry_run=dry_run,
         )
 
@@ -374,11 +497,15 @@ async def _create_integration_network(
     dhcp_stop: str | None,
     dns_servers: list[str],
     domain_name: str | None,
+    relay_servers: list[str],
     dry_run: bool,
 ) -> dict[str, Any]:
-    """Create a third-party or switch-routed network through the integration API.
+    """Create a network through the integration API.
 
-    The caller has already checked ``confirm`` and resolved ``dry_run``.
+    Used for third-party and switch routers, and for a gateway network that
+    relays DHCP. The caller has already checked ``confirm``, resolved
+    ``dry_run`` and checked the DHCP mode (``relay_servers`` is empty for a
+    DHCP server).
 
     Returns:
         The created integration API record with a ``router`` summary, or the
@@ -418,22 +545,38 @@ async def _create_integration_network(
                 "network; configure addressing and DHCP on that router"
             )
     else:
+        gateway = router_type == _ROUTER_GATEWAY
         if purpose != "corporate":
-            raise ValidationError(
-                f"purpose '{purpose}' needs the UniFi gateway as router. A switch-routed "
-                "network must be 'corporate'"
+            reason = (
+                "A gateway network with DHCP relay is created through the integration API, "
+                "which has no purpose"
+                if gateway
+                else "A switch-routed network must be 'corporate'"
             )
+            raise ValidationError(f"purpose '{purpose}' is not available here. {reason}")
         if not subnet:
-            raise ValidationError("subnet is required when a switch routes the network")
+            raise ValidationError(f"subnet is required when the {router_type} routes the network")
         if len(dns_servers) > 4:
             raise ValidationError("At most 4 DHCP DNS servers are allowed")
-        body["deviceId"] = (
-            switch_identifier if switch_identifier and _UUID_RE.match(switch_identifier) else None
-        )
+        if not gateway:
+            body["deviceId"] = (
+                switch_identifier
+                if switch_identifier and _UUID_RE.match(switch_identifier)
+                else None
+            )
         body["isolationEnabled"] = False
         body["cellularBackupEnabled"] = False
+        if gateway:
+            body["internetAccessEnabled"] = True
         body["ipv4Configuration"] = _ipv4_configuration_from_subnet(
-            subnet, dhcp_enabled, dhcp_start, dhcp_stop, dns_servers, domain_name
+            subnet,
+            dhcp_enabled,
+            dhcp_start,
+            dhcp_stop,
+            dns_servers,
+            domain_name,
+            gateway=gateway,
+            relay_servers=relay_servers,
         )
 
     if dry_run:
@@ -519,11 +662,14 @@ def _convert_ipv4_configuration(
     dhcp_stop: str | None,
     dns_servers: list[str],
     domain_name: str | None,
+    dhcp_mode: str,
+    relay_servers: list[str],
 ) -> dict[str, Any]:
     """Carry an existing ``ipv4Configuration`` over to another router type.
 
     Fields the target type does not accept are dropped, and the DHCP
-    arguments given to ``update_network`` are applied on top.
+    arguments given to ``update_network`` are applied on top. ``dhcp_mode``
+    and ``relay_servers`` come from ``_resolve_dhcp_mode``.
 
     Raises:
         ValidationError: If DHCP is turned on without a range to use
@@ -537,17 +683,16 @@ def _convert_ipv4_configuration(
     if not wants_dhcp:
         return config
 
-    if dhcp_current and str(dhcp_current.get("mode", "")).upper() == "RELAY":
-        dhcp: dict[str, Any] = {
-            "mode": "RELAY",
-            "dhcpServerIpAddresses": list(dhcp_current.get("dhcpServerIpAddresses") or []),
-        }
+    current_is_server = (
+        dhcp_current is not None and str(dhcp_current.get("mode", "")).upper() != "RELAY"
+    )
+    if dhcp_mode == "relay":
+        dhcp: dict[str, Any] = {"mode": "RELAY", "dhcpServerIpAddresses": relay_servers}
     else:
         server_fields = _GATEWAY_DHCP_SERVER_FIELDS if gateway else _SWITCH_DHCP_SERVER_FIELDS
         dhcp = {"mode": "SERVER"}
-        dhcp.update(
-            {k: dhcp_current[k] for k in server_fields if dhcp_current and k in dhcp_current}
-        )
+        if dhcp_current and current_is_server:
+            dhcp.update({k: dhcp_current[k] for k in server_fields if k in dhcp_current})
         dhcp.setdefault("leaseTimeSeconds", _DEFAULT_LEASE_SECONDS)
         if gateway:
             dhcp.setdefault("pingConflictDetectionEnabled", True)
@@ -582,8 +727,10 @@ def _router_change_body(
     dhcp_stop: str | None,
     dns_servers: list[str],
     domain_name: str | None,
+    dhcp_mode: str | None = None,
+    relay_servers: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build the integration API PUT body that moves a network to a new router.
+    """Build the integration API PUT body for a network's (new) router.
 
     Args:
         current: The network's integration API details (``GET /networks/{id}``)
@@ -598,6 +745,8 @@ def _router_change_body(
         dhcp_stop: New DHCP range stop
         dns_servers: DNS servers handed out by DHCP; empty keeps the current ones
         domain_name: Domain name handed out by DHCP
+        dhcp_mode: "server", "relay", or None to keep the current mode
+        relay_servers: DHCP relay servers; None keeps the current ones
 
     Returns:
         The full ``Create or update Network`` body for the new router
@@ -632,6 +781,8 @@ def _router_change_body(
                 "dhcp_stop": dhcp_stop,
                 "dhcp_dns": dns_servers or None,
                 "domain_name": domain_name,
+                "dhcp_mode": dhcp_mode,
+                "dhcp_relay_servers": relay_servers,
             }.items()
             if value is not None
         ]
@@ -646,15 +797,36 @@ def _router_change_body(
     if len(dns_servers) > 4:
         raise ValidationError("At most 4 DHCP DNS servers are allowed")
     current_ipv4 = current.get("ipv4Configuration") or None
+    current_dhcp = (current_ipv4 or {}).get("dhcpConfiguration") or None
+    mode_requested = dhcp_mode is not None or bool(relay_servers)
+    if mode_requested and dhcp_enabled is None:
+        dhcp_enabled = True
+    mode: str = "server"
+    servers: list[str] = []
+    if dhcp_enabled is not False or mode_requested:
+        mode, servers = _resolve_dhcp_mode(
+            dhcp_mode,
+            relay_servers,
+            current_dhcp=current_dhcp,
+            dhcp_enabled=dhcp_enabled,
+            dhcp_start=dhcp_start,
+            dhcp_stop=dhcp_stop,
+            dns_servers=dns_servers,
+            domain_name=domain_name,
+        )
     if subnet:
         wants_dhcp = (
-            dhcp_enabled
-            if dhcp_enabled is not None
-            else bool(current_ipv4 and current_ipv4.get("dhcpConfiguration"))
-            or current_ipv4 is None
+            dhcp_enabled if dhcp_enabled is not None else bool(current_dhcp) or current_ipv4 is None
         )
         ipv4 = _ipv4_configuration_from_subnet(
-            subnet, wants_dhcp, dhcp_start, dhcp_stop, dns_servers, domain_name, gateway=gateway
+            subnet,
+            wants_dhcp,
+            dhcp_start,
+            dhcp_stop,
+            dns_servers,
+            domain_name,
+            gateway=gateway,
+            relay_servers=servers if mode == "relay" else None,
         )
     elif current_ipv4:
         ipv4 = _convert_ipv4_configuration(
@@ -665,6 +837,8 @@ def _router_change_body(
             dhcp_stop=dhcp_stop,
             dns_servers=dns_servers,
             domain_name=domain_name,
+            dhcp_mode=mode,
+            relay_servers=servers,
         )
     else:
         raise ValidationError(
@@ -688,7 +862,7 @@ async def _change_network_router(
     site_id: str,
     network_id: str,
     settings: Settings,
-    router: str,
+    router: str | None,
     name: str | None,
     vlan_id: int | None,
     subnet: str | None,
@@ -697,25 +871,31 @@ async def _change_network_router(
     dhcp_stop: str | None,
     dns_servers: list[str],
     domain_name: str | None,
+    dhcp_mode: str | None,
+    relay_servers: list[str] | None,
     dry_run: bool,
 ) -> dict[str, Any]:
-    """Move a network to another router through the integration API.
+    """Update a network through the integration API, optionally on a new router.
 
     Reads the legacy record, finds its integration API network, reads that
-    network in full and PUTs the converted object back. A dry run makes the
-    same GET requests and returns the PUT body without sending it.
+    network in full and PUTs the converted object back. With ``router``
+    None the network keeps its router (used for DHCP relay changes). A dry
+    run makes the same GET requests and returns the PUT body without
+    sending it.
 
     Returns:
         The updated integration API record with a ``router`` summary, or the
         dry-run plan
     """
     logger = get_logger(__name__, settings.log_level)
-    router_key = router.strip()
-    if router_key.lower() == "switch":
-        raise ValidationError(
-            "router='switch' needs the switch itself: pass its device ID or MAC address"
-        )
-    router_type = _ROUTER_ALIASES.get(router_key.lower(), "switch")
+    router_key = router.strip() if router is not None else None
+    router_type: str | None = None
+    if router_key is not None:
+        if router_key.lower() == "switch":
+            raise ValidationError(
+                "router='switch' needs the switch itself: pass its device ID or MAC address"
+            )
+        router_type = _ROUTER_ALIASES.get(router_key.lower(), "switch")
 
     async with UniFiClient(settings) as client:
         await client.authenticate()
@@ -741,7 +921,15 @@ async def _change_network_router(
 
         devices: list[dict[str, Any]] | None = None
         device_id = None
-        if router_type == "switch":
+        if router_type is None:
+            management = str(current.get("management") or "").upper()
+            router_type = ROUTER_TYPES.get(management)
+            if router_type is None:
+                raise ValidationError(
+                    f"Network '{network_id}' has an unknown router type '{management}'"
+                )
+            device_id = current.get("deviceId")
+        elif router_type == "switch" and router_key:
             switch = await _resolve_routing_switch(client, settings, site_id, router_key)
             device_id = switch.get("id")
             devices = [switch]
@@ -758,15 +946,18 @@ async def _change_network_router(
             dhcp_stop=dhcp_stop,
             dns_servers=dns_servers,
             domain_name=domain_name,
+            dhcp_mode=dhcp_mode,
+            relay_servers=relay_servers,
         )
         previous = _router_summary(current)
+        action = (
+            f"move network '{network_id}' to a {router_type} router"
+            if router_key is not None
+            else f"update network '{network_id}' ({router_type} router)"
+        )
 
         if dry_run:
-            logger.info(
-                sanitize_log_message(
-                    f"DRY RUN: Would move network '{network_id}' to a {router_type} router"
-                )
-            )
+            logger.info(sanitize_log_message(f"DRY RUN: Would {action}"))
             return {
                 "dry_run": True,
                 "router": router_type,
@@ -785,7 +976,7 @@ async def _change_network_router(
         result.setdefault("id", match["id"])
         result["router"] = _router_summary(result, devices)
         result["previous_router"] = previous
-        logger.info(sanitize_log_message(f"Moved network '{network_id}' to a {router_type} router"))
+        logger.info(sanitize_log_message(f"Done: {action}"))
         return result
 
 
@@ -806,6 +997,8 @@ async def update_network(
     dhcp_dns_4: str | None = None,
     domain_name: str | None = None,
     router: str | None = None,
+    dhcp_mode: str | None = None,
+    dhcp_relay_servers: list[str] | None = None,
     confirm: bool | str = False,
     dry_run: bool | str = False,
 ) -> dict[str, Any]:
@@ -829,8 +1022,15 @@ async def update_network(
     - The reply is the integration record (camelCase) with ``router`` and
       ``previous_router`` summaries.
 
-    The router change is verified against the UniFi Network API 11.1.58 spec
-    and mocks only, not on hardware; the controller may refuse some moves.
+    ``dhcp_mode`` ("server" or "relay") and ``dhcp_relay_servers`` switch a
+    gateway- or switch-routed network between a DHCP server and DHCP relay,
+    or change the relay servers. They always use the integration API path
+    above; without ``router`` the network keeps its router. Moving from relay
+    back to a server needs ``dhcp_start`` and ``dhcp_stop`` (or ``subnet``).
+
+    The router change and DHCP relay are verified against the UniFi Network
+    API 11.1.58 spec and mocks only, not on hardware; the controller may
+    refuse some moves.
 
     Args:
         site_id: Site identifier
@@ -849,6 +1049,8 @@ async def update_network(
         domain_name: New domain name
         router: Move the network to this router: "gateway", "third_party", or a
             switch's device ID or MAC. None (default) keeps the router.
+        dhcp_mode: "server" or "relay"; None keeps the current mode
+        dhcp_relay_servers: IPv4 DHCP servers to relay to; implies "relay"
         confirm: Confirmation flag (must be True to execute)
         dry_run: If True, validate but don't update the network
 
@@ -872,7 +1074,7 @@ async def update_network(
     if subnet is not None and "/" not in subnet:
         raise ValidationError(f"Invalid subnet '{subnet}'. Must be in CIDR notation")
 
-    if router is not None:
+    if router is not None or dhcp_mode is not None or dhcp_relay_servers is not None:
         return await _change_network_router(
             site_id=site_id,
             network_id=network_id,
@@ -886,6 +1088,8 @@ async def update_network(
             dhcp_stop=dhcp_stop,
             dns_servers=[d for d in (dhcp_dns_1, dhcp_dns_2, dhcp_dns_3, dhcp_dns_4) if d],
             domain_name=domain_name,
+            dhcp_mode=dhcp_mode,
+            relay_servers=dhcp_relay_servers,
             dry_run=dry_run,
         )
 

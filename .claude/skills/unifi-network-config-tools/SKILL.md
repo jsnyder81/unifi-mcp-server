@@ -106,7 +106,8 @@ The integration API's `management` field says who routes a network: `GATEWAY`, `
 - v1 network IDs are UUIDs and differ from the legacy `_id`.
 - `update_network(router=...)` moves a network to another router (`_change_network_router`): legacy GET, integration list match, integration details GET, then a full typed PUT built by `_router_change_body`. It keeps the address, DHCP, guarding, isolation and cellular settings, drops fields the target type rejects (`_SWITCH_*`/`_GATEWAY_*` field lists, from the 11.1.58 spec), and its dry run makes the GETs but no PUT. Without `router` the legacy path is unchanged.
 - `get_network_details` and `list_vlans` both add `router` through `_lookup_routers`, one integration list per call.
-- The body schemas are in `docs/UNIFI_API.md` (Networks). The switch and third-party paths are verified against the 11.1.58 spec and mocks only.
+- DHCP relay: `_resolve_dhcp_mode` in `src/tools/network_config.py` checks `dhcp_mode` and `dhcp_relay_servers` (IPv4 only, at least one, no range, DNS or domain) for both write tools. `create_network` sends a gateway network with relay through `_create_integration_network` (`management: GATEWAY`), because the legacy relay fields are unverified. `update_network` takes the integration path whenever a relay argument is given, keeping the current router when `router` is None. `get_network_details` reads `dhcp_mode` with `_lookup_dhcp_mode` (one details GET, gateway and switch networks only).
+- The body schemas are in `docs/UNIFI_API.md` (Networks). The switch, third-party and relay paths are verified against the 11.1.58 spec and mocks only.
 
 ## Firmware gotchas
 

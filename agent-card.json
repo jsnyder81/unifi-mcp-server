@@ -5350,7 +5350,7 @@
       }
     },
     {
-      "description": "Create a new network/VLAN and choose which device routes it.\n\n``router`` picks the router, as the Router menu in the UniFi UI does:\n\n- ``\"gateway\"`` (default): the UniFi gateway routes the network. Uses the\n  legacy ``rest/networkconf`` API, so ``purpose`` and every DHCP option apply,\n  and the reply is the raw legacy record.\n- ``\"third_party\"``: a router outside UniFi routes it, and UniFi only\n  carries the VLAN. Creates an integration API ``UNMANAGED`` network. Do not\n  pass ``subnet``, DHCP ranges, DNS or ``domain_name``.\n- A switch's device ID (from ``list_devices``) or MAC address: that\n  Layer 3 switch routes the network. Creates an integration API ``SWITCH``\n  network; ``subnet`` is the switch's address on it. ``purpose`` must be\n  ``corporate``. The controller rejects a switch without Layer 3 routing.\n\nThird-party and switch routers use ``POST /v1/sites/{siteId}/networks``\n(UniFi Network API 11.0+), allow VLAN 2-4009 and return the integration\nAPI record (camelCase) with a ``router`` summary added. Verified against\nthe 11.1.58 spec and mocks only, not on hardware.",
+      "description": "Create a new network/VLAN and choose which device routes it.\n\n``router`` picks the router, as the Router menu in the UniFi UI does:\n\n- ``\"gateway\"`` (default): the UniFi gateway routes the network. Uses the\n  legacy ``rest/networkconf`` API, so ``purpose`` and every DHCP option apply,\n  and the reply is the raw legacy record.\n- ``\"third_party\"``: a router outside UniFi routes it, and UniFi only\n  carries the VLAN. Creates an integration API ``UNMANAGED`` network. Do not\n  pass ``subnet``, DHCP ranges, DNS or ``domain_name``.\n- A switch's device ID (from ``list_devices``) or MAC address: that\n  Layer 3 switch routes the network. Creates an integration API ``SWITCH``\n  network; ``subnet`` is the switch's address on it. ``purpose`` must be\n  ``corporate``. The controller rejects a switch without Layer 3 routing.\n\n``dhcp_mode=\"relay\"`` (or just ``dhcp_relay_servers``) relays DHCP to\nother servers instead of running a DHCP server, on a gateway- or\nswitch-routed network. A gateway network with relay is created through\nthe integration API too (``management: GATEWAY``, ``purpose`` must be\n``corporate``, internet access on, isolation and cellular backup off).\nRelay refuses ``dhcp_start``, ``dhcp_stop``, DNS and ``domain_name``.\n\nThird-party, switch and relay networks use\n``POST /v1/sites/{siteId}/networks`` (UniFi Network API 11.0+), allow\nVLAN 2-4009 and return the integration API record (camelCase) with a\n``router`` summary added. Verified against the 11.1.58 spec and mocks\nonly, not on hardware.",
       "examples": [
         {
           "arguments": {
@@ -5442,6 +5442,33 @@
             "default": true,
             "description": "Enable DHCP server",
             "type": "boolean"
+          },
+          "dhcp_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "\"server\" (default) or \"relay\""
+          },
+          "dhcp_relay_servers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "IPv4 DHCP servers to relay to; implies \"relay\""
           },
           "dhcp_start": {
             "anyOf": [
@@ -11671,7 +11698,7 @@
       }
     },
     {
-      "description": "Get detailed network configuration, including which device routes it.\n\nThe ``router`` field comes from the integration API\n(``/v1/sites/{siteId}/networks``) and describes who routes the network:\n\n- ``type``: ``gateway`` (the UniFi gateway), ``switch`` (a Layer 3\n  switch) or ``third_party`` (no UniFi router; the integration API calls\n  this ``UNMANAGED``)\n- ``management``: the raw integration API value (GATEWAY, SWITCH, UNMANAGED)\n- ``device_id``, ``device_name``, ``device_mac``: the routing switch,\n  set only when ``type`` is ``switch``\n- ``network_id``: the network's integration API UUID, which differs from\n  the legacy ``id``\n\nThe record is matched to the legacy network on name and VLAN. When the\nintegration API cannot answer (older firmware, no match), ``router`` is\nNone and ``router_error`` says why.",
+      "description": "Get detailed network configuration, including which device routes it.\n\nThe ``router`` field comes from the integration API\n(``/v1/sites/{siteId}/networks``) and describes who routes the network:\n\n- ``type``: ``gateway`` (the UniFi gateway), ``switch`` (a Layer 3\n  switch) or ``third_party`` (no UniFi router; the integration API calls\n  this ``UNMANAGED``)\n- ``management``: the raw integration API value (GATEWAY, SWITCH, UNMANAGED)\n- ``device_id``, ``device_name``, ``device_mac``: the routing switch,\n  set only when ``type`` is ``switch``\n- ``network_id``: the network's integration API UUID, which differs from\n  the legacy ``id``\n\nThe record is matched to the legacy network on name and VLAN. When the\nintegration API cannot answer (older firmware, no match), ``router`` is\nNone and ``router_error`` says why.\n\n``dhcp_mode`` (``server``, ``relay``, ``off``, or None when unknown or the\nnetwork is third-party routed) and ``dhcp_relay_servers`` come from the\nintegration API's full network record, which also covers DHCP relay. The\nlegacy ``dhcpd_*`` fields describe only a DHCP server.",
       "examples": [
         {
           "arguments": {
@@ -26106,7 +26133,7 @@
       }
     },
     {
-      "description": "Update an existing network, or move it to another router.\n\nNote: Network purpose (corporate, guest, vlan-only) cannot be changed after\ncreation. To change purpose, delete and recreate the network.\n\nWithout ``router`` the tool updates the legacy ``rest/networkconf``\nrecord, as before. With ``router`` (``\"gateway\"``, ``\"third_party\"``, or a\nLayer 3 switch's device ID or MAC) it moves the network to that router\nthrough the integration API (``PUT /v1/sites/{siteId}/networks/{id}``),\napplying the other arguments in the same request:\n\n- The current integration record is read and converted: the address,\n  prefix, DHCP range, DNS, isolation and cellular backup settings carry\n  over, and fields the new router type does not accept are dropped.\n- Moving a third-party network to the gateway or a switch needs ``subnet``.\n  Moving to a third-party router refuses subnet and DHCP arguments.\n- A dry run reads the network (GET only) and returns the PUT body.\n- The reply is the integration record (camelCase) with ``router`` and\n  ``previous_router`` summaries.\n\nThe router change is verified against the UniFi Network API 11.1.58 spec\nand mocks only, not on hardware; the controller may refuse some moves.",
+      "description": "Update an existing network, or move it to another router.\n\nNote: Network purpose (corporate, guest, vlan-only) cannot be changed after\ncreation. To change purpose, delete and recreate the network.\n\nWithout ``router`` the tool updates the legacy ``rest/networkconf``\nrecord, as before. With ``router`` (``\"gateway\"``, ``\"third_party\"``, or a\nLayer 3 switch's device ID or MAC) it moves the network to that router\nthrough the integration API (``PUT /v1/sites/{siteId}/networks/{id}``),\napplying the other arguments in the same request:\n\n- The current integration record is read and converted: the address,\n  prefix, DHCP range, DNS, isolation and cellular backup settings carry\n  over, and fields the new router type does not accept are dropped.\n- Moving a third-party network to the gateway or a switch needs ``subnet``.\n  Moving to a third-party router refuses subnet and DHCP arguments.\n- A dry run reads the network (GET only) and returns the PUT body.\n- The reply is the integration record (camelCase) with ``router`` and\n  ``previous_router`` summaries.\n\n``dhcp_mode`` (\"server\" or \"relay\") and ``dhcp_relay_servers`` switch a\ngateway- or switch-routed network between a DHCP server and DHCP relay,\nor change the relay servers. They always use the integration API path\nabove; without ``router`` the network keeps its router. Moving from relay\nback to a server needs ``dhcp_start`` and ``dhcp_stop`` (or ``subnet``).\n\nThe router change and DHCP relay are verified against the UniFi Network\nAPI 11.1.58 spec and mocks only, not on hardware; the controller may\nrefuse some moves.",
       "examples": [
         {
           "arguments": {
@@ -26204,6 +26231,33 @@
             ],
             "default": null,
             "description": "Enable/disable DHCP"
+          },
+          "dhcp_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "\"server\" or \"relay\"; None keeps the current mode"
+          },
+          "dhcp_relay_servers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "IPv4 DHCP servers to relay to; implies \"relay\""
           },
           "dhcp_start": {
             "anyOf": [

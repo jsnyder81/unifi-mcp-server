@@ -1797,3 +1797,319 @@ async def test_update_network_without_router_keeps_legacy_path(mock_settings):
             confirm=True,
         )
     assert client.put.call_args[0][0] == "/ea/sites/default/rest/networkconf/legacy-1"
+
+
+# =============================================================================
+# DHCP relay (dhcpConfiguration.mode = RELAY)
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_create_network_gateway_relay_uses_integration_api(mock_settings):
+    settings = _integration_settings(mock_settings)
+    created = {"id": "uuid-net", "name": "Relay", "vlanId": 70, "management": "GATEWAY"}
+    client = _integration_client(created)
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        result = await create_network(
+            site_id="default",
+            name="Relay",
+            vlan_id=70,
+            subnet="10.0.70.1/24",
+            settings=settings,
+            dhcp_relay_servers=["10.0.0.5", "10.0.0.6"],
+            confirm=True,
+        )
+
+    assert client.post.call_args[0][0] == f"/integration/v1/sites/{SITE_UUID}/networks"
+    assert client.post.call_args[1]["json_data"] == {
+        "management": "GATEWAY",
+        "name": "Relay",
+        "enabled": True,
+        "vlanId": 70,
+        "isolationEnabled": False,
+        "cellularBackupEnabled": False,
+        "internetAccessEnabled": True,
+        "ipv4Configuration": {
+            "autoScaleEnabled": False,
+            "hostIpAddress": "10.0.70.1",
+            "prefixLength": 24,
+            "dhcpConfiguration": {
+                "mode": "RELAY",
+                "dhcpServerIpAddresses": ["10.0.0.5", "10.0.0.6"],
+            },
+        },
+    }
+    assert result["router"]["type"] == "gateway"
+
+
+@pytest.mark.asyncio
+async def test_create_network_switch_relay(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _integration_client(
+        {"id": "uuid-net", "management": "SWITCH"}, devices=[SWITCH_DEVICE]
+    )
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        await create_network(
+            site_id="default",
+            name="Relay",
+            vlan_id=71,
+            subnet="10.0.71.1/24",
+            settings=settings,
+            router=SWITCH_ID,
+            dhcp_mode="relay",
+            dhcp_relay_servers=["10.0.0.5"],
+            confirm=True,
+        )
+    body = client.post.call_args[1]["json_data"]
+    assert body["management"] == "SWITCH"
+    assert body["deviceId"] == SWITCH_ID
+    assert "internetAccessEnabled" not in body
+    assert body["ipv4Configuration"]["dhcpConfiguration"] == {
+        "mode": "RELAY",
+        "dhcpServerIpAddresses": ["10.0.0.5"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_network_gateway_relay_dry_run_makes_no_calls(mock_settings):
+    with patch.object(nc_module, "UniFiClient") as client_class:
+        result = await create_network(
+            site_id="default",
+            name="Relay",
+            vlan_id=70,
+            subnet="10.0.70.1/24",
+            settings=mock_settings,
+            dhcp_mode="relay",
+            dhcp_relay_servers=["10.0.0.5"],
+            dry_run=True,
+        )
+    client_class.assert_not_called()
+    assert result["router"] == "gateway"
+    assert result["would_create"]["management"] == "GATEWAY"
+    assert result["would_create"]["ipv4Configuration"]["dhcpConfiguration"]["mode"] == "RELAY"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"dhcp_mode": "relay"}, "at least one server"),
+        ({"dhcp_mode": "relay", "dhcp_relay_servers": []}, "at least one server"),
+        ({"dhcp_relay_servers": ["not-an-ip"]}, "Invalid DHCP relay server"),
+        ({"dhcp_relay_servers": ["2001:db8::1"]}, "IPv4"),
+        ({"dhcp_relay_servers": ["10.0.0.5"], "dhcp_start": "10.0.70.10"}, "dhcp_start"),
+        ({"dhcp_relay_servers": ["10.0.0.5"], "dhcp_dns_1": "1.1.1.1"}, "dhcp_dns"),
+        ({"dhcp_relay_servers": ["10.0.0.5"], "domain_name": "lab"}, "domain_name"),
+        ({"dhcp_relay_servers": ["10.0.0.5"], "dhcp_enabled": False}, "DHCP relay needs DHCP on"),
+        ({"dhcp_mode": "relay", "dhcp_enabled": False}, "DHCP relay needs DHCP on"),
+        ({"dhcp_mode": "server", "dhcp_relay_servers": ["10.0.0.5"]}, "needs dhcp_mode='relay'"),
+        ({"dhcp_mode": "proxy"}, "Invalid dhcp_mode"),
+        ({"dhcp_relay_servers": ["10.0.0.5"], "purpose": "guest"}, "no purpose"),
+        ({"dhcp_relay_servers": ["10.0.0.5"], "vlan_id": 1}, "between 2 and 4009"),
+        (
+            {"router": "third_party", "subnet": None, "dhcp_relay_servers": ["10.0.0.5"]},
+            "third-party",
+        ),
+    ],
+)
+async def test_create_network_relay_validation(mock_settings, kwargs, message):
+    args = {"vlan_id": 70, "subnet": "10.0.70.1/24", **kwargs}
+    with patch.object(nc_module, "UniFiClient") as client_class:
+        with pytest.raises(ValidationError, match=message):
+            await create_network(
+                site_id="default", name="Relay", settings=mock_settings, confirm=True, **args
+            )
+    client_class.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_network_switches_gateway_network_to_relay(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _router_change_client(GATEWAY_DETAILS, put_response=dict(GATEWAY_DETAILS))
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        result = await update_network(
+            site_id="default",
+            network_id="legacy-1",
+            settings=settings,
+            dhcp_relay_servers=["10.0.0.5"],
+            confirm=True,
+        )
+
+    body = client.put.call_args[1]["json_data"]
+    assert body["management"] == "GATEWAY"
+    assert body["zoneId"] == "zone-uuid"
+    assert body["internetAccessEnabled"] is True
+    ipv4 = body["ipv4Configuration"]
+    assert ipv4["natOutboundIpAddressConfiguration"] == [{"wanInterfaceId": "wan-1"}]
+    assert ipv4["dhcpConfiguration"] == {"mode": "RELAY", "dhcpServerIpAddresses": ["10.0.0.5"]}
+    assert result["router"]["type"] == "gateway"
+    # The router stays put, so no device lookup happens
+    assert client.get.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_update_network_relay_keeps_switch_router(mock_settings):
+    settings = _integration_settings(mock_settings)
+    details = {
+        "management": "SWITCH",
+        "id": NET_UUID,
+        "name": "Servers",
+        "enabled": True,
+        "vlanId": 30,
+        "deviceId": SWITCH_ID,
+        "isolationEnabled": False,
+        "cellularBackupEnabled": False,
+        "ipv4Configuration": {
+            "autoScaleEnabled": False,
+            "hostIpAddress": "10.0.30.1",
+            "prefixLength": 24,
+        },
+    }
+    client = _router_change_client(details, put_response={})
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        await update_network(
+            site_id="default",
+            network_id="legacy-1",
+            settings=settings,
+            dhcp_mode="relay",
+            dhcp_relay_servers=["10.0.0.5"],
+            confirm=True,
+        )
+    body = client.put.call_args[1]["json_data"]
+    assert body["management"] == "SWITCH"
+    assert body["deviceId"] == SWITCH_ID
+    assert body["ipv4Configuration"]["dhcpConfiguration"]["mode"] == "RELAY"
+
+
+RELAY_DETAILS = {
+    **GATEWAY_DETAILS,
+    "ipv4Configuration": {
+        "autoScaleEnabled": False,
+        "hostIpAddress": "10.0.30.1",
+        "prefixLength": 24,
+        "dhcpConfiguration": {"mode": "RELAY", "dhcpServerIpAddresses": ["10.0.0.5"]},
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_update_network_changes_relay_servers(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _router_change_client(RELAY_DETAILS, put_response={})
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        await update_network(
+            site_id="default",
+            network_id="legacy-1",
+            settings=settings,
+            dhcp_relay_servers=["10.0.0.7", "10.0.0.8"],
+            confirm=True,
+        )
+    dhcp = client.put.call_args[1]["json_data"]["ipv4Configuration"]["dhcpConfiguration"]
+    assert dhcp == {"mode": "RELAY", "dhcpServerIpAddresses": ["10.0.0.7", "10.0.0.8"]}
+
+
+@pytest.mark.asyncio
+async def test_update_network_router_move_keeps_relay(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _router_change_client(RELAY_DETAILS, devices=[SWITCH_DEVICE], put_response={})
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        await update_network(
+            site_id="default",
+            network_id="legacy-1",
+            settings=settings,
+            router=SWITCH_ID,
+            confirm=True,
+        )
+    dhcp = client.put.call_args[1]["json_data"]["ipv4Configuration"]["dhcpConfiguration"]
+    assert dhcp == {"mode": "RELAY", "dhcpServerIpAddresses": ["10.0.0.5"]}
+
+
+@pytest.mark.asyncio
+async def test_update_network_relay_back_to_server_needs_range(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _router_change_client(RELAY_DETAILS)
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        with pytest.raises(ValidationError, match="DHCP needs a range"):
+            await update_network(
+                site_id="default",
+                network_id="legacy-1",
+                settings=settings,
+                dhcp_mode="server",
+                confirm=True,
+            )
+
+    client = _router_change_client(RELAY_DETAILS, put_response={})
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        await update_network(
+            site_id="default",
+            network_id="legacy-1",
+            settings=settings,
+            dhcp_mode="server",
+            dhcp_start="10.0.30.100",
+            dhcp_stop="10.0.30.200",
+            confirm=True,
+        )
+    dhcp = client.put.call_args[1]["json_data"]["ipv4Configuration"]["dhcpConfiguration"]
+    assert dhcp == {
+        "mode": "SERVER",
+        "ipAddressRange": {"start": "10.0.30.100", "stop": "10.0.30.200"},
+        "leaseTimeSeconds": 86400,
+        "pingConflictDetectionEnabled": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_network_relay_rejects_server_options(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _router_change_client(RELAY_DETAILS)
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        with pytest.raises(ValidationError, match="dhcp_start"):
+            await update_network(
+                site_id="default",
+                network_id="legacy-1",
+                settings=settings,
+                dhcp_mode="relay",
+                dhcp_start="10.0.30.10",
+                confirm=True,
+            )
+    client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_network_relay_on_third_party_network_is_refused(mock_settings):
+    settings = _integration_settings(mock_settings)
+    details = {
+        "management": "UNMANAGED",
+        "id": NET_UUID,
+        "name": "Lab",
+        "enabled": True,
+        "vlanId": 60,
+    }
+    client = _router_change_client(details)
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        with pytest.raises(ValidationError, match="dhcp_relay_servers"):
+            await update_network(
+                site_id="default",
+                network_id="legacy-1",
+                settings=settings,
+                dhcp_relay_servers=["10.0.0.5"],
+                confirm=True,
+            )
+    client.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_network_relay_dry_run_reads_only(mock_settings):
+    settings = _integration_settings(mock_settings)
+    client = _router_change_client(GATEWAY_DETAILS)
+    with patch.object(nc_module, "UniFiClient", return_value=client):
+        result = await update_network(
+            site_id="default",
+            network_id="legacy-1",
+            settings=settings,
+            dhcp_relay_servers=["10.0.0.5"],
+            dry_run=True,
+        )
+    client.put.assert_not_called()
+    assert result["router"] == "gateway"
+    assert result["would_update"]["ipv4Configuration"]["dhcpConfiguration"]["mode"] == "RELAY"

@@ -34,11 +34,11 @@ skills).
 | Tool | Description |
 |---|---|
 | `list_vlans` | List all networks/VLANs on a site |
-| `get_network_details` | Configuration details for a specific network, including its `router` (gateway, Layer 3 switch or third party) |
+| `get_network_details` | Configuration details for a specific network, including its `router` (gateway, Layer 3 switch or third party) and `dhcp_mode` (server, relay or off) |
 | `get_network_statistics` | Traffic statistics for the whole site (takes `site_id` only, not a network) |
 | `get_subnet_info` | Subnet and IP allocation info for a network |
-| `create_network` | Create a new VLAN/network. `router` picks who routes it: `gateway` (default), `third_party`, or a Layer 3 switch's device ID or MAC |
-| `update_network` | Modify an existing network (name, VLAN ID, subnet…). `router` moves it to another router (same values as `create_network`); dry-run first |
+| `create_network` | Create a new VLAN/network. `router` picks who routes it: `gateway` (default), `third_party`, or a Layer 3 switch's device ID or MAC. `dhcp_relay_servers` relays DHCP instead of serving it |
+| `update_network` | Modify an existing network (name, VLAN ID, subnet…). `router` moves it to another router (same values as `create_network`); `dhcp_mode`/`dhcp_relay_servers` switch DHCP between server and relay; dry-run first |
 | `delete_network` | Delete a network (requires `confirm=True`) |
 
 ## WiFi (SSIDs)

@@ -166,6 +166,49 @@ async def _lookup_routers(
     ]
 
 
+async def _lookup_dhcp_mode(
+    client: UniFiClient, settings: Settings, site_id: str, router: dict[str, Any]
+) -> dict[str, Any]:
+    """Read a network's DHCP mode from its full integration API record.
+
+    Args:
+        client: Authenticated UniFi client
+        settings: Application settings
+        site_id: Site identifier
+        router: The ``{"router": ...}`` entry from ``_lookup_routers``
+
+    Returns:
+        ``dhcp_mode`` (server, relay, off, or None) and ``dhcp_relay_servers``
+    """
+    unknown: dict[str, Any] = {"dhcp_mode": None, "dhcp_relay_servers": []}
+    summary = router.get("router")
+    if not summary or summary.get("management") not in ("GATEWAY", "SWITCH"):
+        return unknown
+    try:
+        resolved_site_id = await client.resolve_site_id(site_id)
+        response = await client.get(
+            settings.get_integration_path(
+                f"sites/{resolved_site_id}/networks/{summary['network_id']}"
+            )
+        )
+    except (APIError, AuthenticationError, NetworkError):
+        return unknown
+    record = response.get("data", response) if isinstance(response, dict) else {}
+    if isinstance(record, list):
+        record = record[0] if record else {}
+    if not isinstance(record, dict) or not isinstance(record.get("ipv4Configuration"), dict):
+        return unknown
+    dhcp = record["ipv4Configuration"].get("dhcpConfiguration")
+    if not dhcp:
+        return {"dhcp_mode": "off", "dhcp_relay_servers": []}
+    if str(dhcp.get("mode", "")).upper() == "RELAY":
+        return {
+            "dhcp_mode": "relay",
+            "dhcp_relay_servers": list(dhcp.get("dhcpServerIpAddresses") or []),
+        }
+    return {"dhcp_mode": "server", "dhcp_relay_servers": []}
+
+
 @read_tool
 async def get_network_details(site_id: str, network_id: str, settings: Settings) -> dict[str, Any]:
     """Get detailed network configuration, including which device routes it.
@@ -185,6 +228,11 @@ async def get_network_details(site_id: str, network_id: str, settings: Settings)
     The record is matched to the legacy network on name and VLAN. When the
     integration API cannot answer (older firmware, no match), ``router`` is
     None and ``router_error`` says why.
+
+    ``dhcp_mode`` (``server``, ``relay``, ``off``, or None when unknown or the
+    network is third-party routed) and ``dhcp_relay_servers`` come from the
+    integration API's full network record, which also covers DHCP relay. The
+    legacy ``dhcpd_*`` fields describe only a DHCP server.
 
     Args:
         site_id: Site identifier
@@ -212,6 +260,7 @@ async def get_network_details(site_id: str, network_id: str, settings: Settings)
                 details = network.model_dump()
                 (router,) = await _lookup_routers(client, settings, site_id, [network_data])
                 details.update(router)
+                details.update(await _lookup_dhcp_mode(client, settings, site_id, router))
                 logger.info(sanitize_log_message(f"Retrieved network details for {network_id}"))
                 return details
 
