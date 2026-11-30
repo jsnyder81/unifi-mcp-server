@@ -10,7 +10,7 @@ from src.tools.networks import (
     get_subnet_info,
     list_vlans,
 )
-from src.utils.exceptions import ResourceNotFoundError, ValidationError
+from src.utils.exceptions import APIError, ResourceNotFoundError, ValidationError
 
 
 @pytest.fixture
@@ -79,12 +79,14 @@ class TestGetNetworkDetails:
         response = {"data": [make_network(network_id=network_id, name="Main Network")]}
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([response])
+            mock_client_class.return_value = create_mock_client([response, {"data": []}])
 
             result = await get_network_details("site-1", network_id, mock_settings)
 
             assert result["id"] == network_id
             assert result["name"] == "Main Network"
+            assert result["router"] is None
+            assert "No integration API network" in result["router_error"]
 
     @pytest.mark.asyncio
     async def test_get_network_details_list_response(self, mock_settings):
@@ -92,7 +94,7 @@ class TestGetNetworkDetails:
         response = [make_network(network_id=network_id)]
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([response])
+            mock_client_class.return_value = create_mock_client([response, []])
 
             result = await get_network_details("site-1", network_id, mock_settings)
 
@@ -114,6 +116,135 @@ class TestGetNetworkDetails:
             await get_network_details("", "net-123", mock_settings)
 
 
+def make_integration_network(name, vlan_id, management, device_id=None, network_id="uuid-net"):
+    network = {"id": network_id, "name": name, "vlanId": vlan_id, "management": management}
+    if device_id:
+        network["deviceId"] = device_id
+    return network
+
+
+class TestGetNetworkDetailsRouter:
+    """``get_network_details`` reports which device routes the network."""
+
+    @pytest.mark.asyncio
+    async def test_gateway_router(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="Office", vlan_id=10)]}
+        integration = {"data": [make_integration_network("Office", 10, "GATEWAY")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client([legacy, integration])
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["router"] == {
+            "type": "gateway",
+            "management": "GATEWAY",
+            "device_id": None,
+            "device_name": None,
+            "device_mac": None,
+            "network_id": "uuid-net",
+        }
+        assert "router_error" not in result
+
+    @pytest.mark.asyncio
+    async def test_switch_router_names_the_switch(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="Servers", vlan_id=30)]}
+        integration = {
+            "data": [make_integration_network("Servers", 30, "SWITCH", device_id="uuid-sw")]
+        }
+        devices = {
+            "data": [
+                {"id": "uuid-ap", "name": "AP", "macAddress": "aa:aa:aa:aa:aa:aa"},
+                {"id": "uuid-sw", "name": "Core Switch", "macAddress": "bb:bb:bb:bb:bb:bb"},
+            ]
+        }
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client([legacy, integration, devices])
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        router = result["router"]
+        assert router["type"] == "switch"
+        assert router["device_id"] == "uuid-sw"
+        assert router["device_name"] == "Core Switch"
+        assert router["device_mac"] == "bb:bb:bb:bb:bb:bb"
+
+    @pytest.mark.asyncio
+    async def test_third_party_router(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="ISP", vlan_id=40)]}
+        integration = {"data": [make_integration_network("ISP", 40, "UNMANAGED")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client([legacy, integration])
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["router"]["type"] == "third_party"
+        assert result["router"]["management"] == "UNMANAGED"
+
+    @pytest.mark.asyncio
+    async def test_matches_on_vlan_when_names_repeat(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="Lab", vlan_id=50)]}
+        integration = {
+            "data": [
+                make_integration_network("Lab", 60, "GATEWAY", network_id="uuid-60"),
+                make_integration_network("Lab", 50, "UNMANAGED", network_id="uuid-50"),
+            ]
+        }
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client([legacy, integration])
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["router"]["network_id"] == "uuid-50"
+        assert result["router"]["type"] == "third_party"
+
+    @pytest.mark.asyncio
+    async def test_default_network_without_vlan_matches_vlan_1(self, mock_settings):
+        legacy_record = make_network(network_id="net-1", name="Default")
+        legacy_record["vlan"] = ""
+        integration = {"data": [make_integration_network("Default", 1, "GATEWAY")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client(
+                [{"data": [legacy_record]}, integration]
+            )
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["router"]["type"] == "gateway"
+
+    @pytest.mark.asyncio
+    async def test_integration_failure_keeps_legacy_details(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="Office")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client(
+                [legacy, APIError("404 Not Found", status_code=404)]
+            )
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["name"] == "Office"
+        assert result["router"] is None
+        assert "Integration API lookup failed" in result["router_error"]
+
+    @pytest.mark.asyncio
+    async def test_pages_through_integration_networks(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="Last", vlan_id=99)]}
+        first_page = {
+            "data": [
+                make_integration_network(f"N{i}", i + 2, "GATEWAY", network_id=f"u{i}")
+                for i in range(200)
+            ]
+        }
+        second_page = {"data": [make_integration_network("Last", 99, "UNMANAGED")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            client = create_mock_client([legacy, first_page, second_page])
+            mock_client_class.return_value = client
+            result = await get_network_details("site-1", "net-1", mock_settings)
+
+        assert result["router"]["type"] == "third_party"
+        assert client.get.call_args_list[2].kwargs["params"] == {"offset": 200, "limit": 200}
+
+
 class TestListVlans:
     @pytest.mark.asyncio
     async def test_list_vlans_success(self, mock_settings):
@@ -126,7 +257,7 @@ class TestListVlans:
         }
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([response])
+            mock_client_class.return_value = create_mock_client([response, {"data": []}])
 
             result = await list_vlans("site-1", mock_settings)
 
@@ -137,7 +268,7 @@ class TestListVlans:
         response = [make_network(network_id="net-1")]
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([response])
+            mock_client_class.return_value = create_mock_client([response, {"data": []}])
 
             result = await list_vlans("site-1", mock_settings)
 
@@ -148,7 +279,7 @@ class TestListVlans:
         response = {"data": [make_network(network_id=f"net-{i}", vlan_id=i) for i in range(10)]}
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([response])
+            mock_client_class.return_value = create_mock_client([response, {"data": []}])
 
             result = await list_vlans("site-1", mock_settings, limit=5)
 
@@ -159,12 +290,60 @@ class TestListVlans:
         response = {"data": [make_network(network_id=f"net-{i}", vlan_id=i) for i in range(10)]}
 
         with patch("src.tools.networks.UniFiClient") as mock_client_class:
-            mock_client_class.return_value = create_mock_client([response])
+            mock_client_class.return_value = create_mock_client([response, {"data": []}])
 
             result = await list_vlans("site-1", mock_settings, offset=3, limit=2)
 
             assert len(result) == 2
             assert result[0]["vlan_id"] == 3
+
+    @pytest.mark.asyncio
+    async def test_list_vlans_reports_each_router(self, mock_settings):
+        legacy = {
+            "data": [
+                make_network(network_id="net-1", name="LAN", vlan_id=1),
+                make_network(network_id="net-2", name="Servers", vlan_id=30),
+                make_network(network_id="net-3", name="ISP", vlan_id=40),
+                make_network(network_id="net-4", name="Orphan", vlan_id=50),
+            ]
+        }
+        integration = {
+            "data": [
+                make_integration_network("LAN", 1, "GATEWAY", network_id="u1"),
+                make_integration_network("Servers", 30, "SWITCH", device_id="uuid-sw"),
+                make_integration_network("ISP", 40, "UNMANAGED", network_id="u3"),
+            ]
+        }
+        devices = {"data": [{"id": "uuid-sw", "name": "Core", "macAddress": "bb:bb:bb:bb:bb:bb"}]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            client = create_mock_client([legacy, integration, devices])
+            mock_client_class.return_value = client
+            result = await list_vlans("site-1", mock_settings)
+
+        assert [n["router"] and n["router"]["type"] for n in result] == [
+            "gateway",
+            "switch",
+            "third_party",
+            None,
+        ]
+        assert result[1]["router"]["device_name"] == "Core"
+        assert "No integration API network" in result[3]["router_error"]
+        assert client.get.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_list_vlans_integration_failure_keeps_list(self, mock_settings):
+        legacy = {"data": [make_network(network_id="net-1", name="LAN")]}
+
+        with patch("src.tools.networks.UniFiClient") as mock_client_class:
+            mock_client_class.return_value = create_mock_client(
+                [legacy, APIError("403 Forbidden", status_code=403)]
+            )
+            result = await list_vlans("site-1", mock_settings)
+
+        assert result[0]["name"] == "LAN"
+        assert result[0]["router"] is None
+        assert "Integration API lookup failed" in result[0]["router_error"]
 
     @pytest.mark.asyncio
     async def test_list_vlans_empty(self, mock_settings):

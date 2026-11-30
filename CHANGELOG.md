@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added a local-controller-only, bounded `collect_inventory_topology` read tool and capability-gated `inventory_topology_review` prompt. The additive versioned evidence envelope reports section failures, truncation and unknown freshness without exposing client identity or raw controller responses. Existing resource URI and return contracts are unchanged. Validated with offline mocks and independent source review; approved lab verification remains pending.
+- `create_network` takes a `router` argument: `gateway` (the default, unchanged legacy path), `third_party`, or a Layer 3 switch's device ID or MAC. Third-party and switch-routed networks are created through the integration API (`POST /v1/sites/{siteId}/networks`, `management: UNMANAGED` or `SWITCH`). `update_network` takes the same `router` argument and moves an existing network between router types through `PUT /v1/sites/{siteId}/networks/{id}`, carrying its addressing and DHCP settings over; its dry run reads but does not write. `get_network_details` and `list_vlans` now return a `router` object (type, raw `management`, routing switch ID, name and MAC, integration network ID). `subnet` is now an optional keyword, because third-party networks have none. Verified against the UniFi Network API 11.1.58 spec and mocks, not on hardware.
+
+### Documentation
+
+- `docs/UNIFI_API.md` Networks section rewritten from the UniFi Network API 11.1.58 spec: the `GATEWAY`, `SWITCH` and `UNMANAGED` body variants, `ipv4Configuration` and DHCP fields, filterable list properties, VLAN range 1-4009, and `force` as the only delete parameter (no `cascade`). The note that v1 networks expose no subnet, DHCP or isolation settings no longer applies to Network 11.
 
 ## [0.12.0] - 2026-11-25
 

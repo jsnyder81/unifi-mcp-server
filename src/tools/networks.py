@@ -6,6 +6,9 @@ from ..api import UniFiClient
 from ..config import Settings
 from ..models import Network
 from ..utils import (
+    APIError,
+    AuthenticationError,
+    NetworkError,
     ResourceNotFoundError,
     get_logger,
     sanitize_log_message,
@@ -13,19 +16,183 @@ from ..utils import (
     validate_site_id,
 )
 from ..utils.tool_kind import read_tool
+from .devices import _list_integration_devices
+
+#: Integration API ``management`` values and the router each one means.
+ROUTER_TYPES: dict[str, str] = {
+    "GATEWAY": "gateway",
+    "SWITCH": "switch",
+    "UNMANAGED": "third_party",
+}
+
+_INTEGRATION_NETWORK_PAGE_SIZE = 200
+
+
+async def _list_integration_networks(
+    client: UniFiClient, settings: Settings, site_id: str
+) -> list[dict[str, Any]]:
+    """List every network of a site through the integration API.
+
+    The integration API (``/v1/sites/{siteId}/networks``) is the only documented
+    source of a network's router: its ``management`` field and, for a network
+    routed by a Layer 3 switch, ``deviceId``. The legacy ``rest/networkconf``
+    record does not document either.
+
+    Args:
+        client: Authenticated UniFi client
+        settings: Application settings
+        site_id: Site identifier, resolved to the controller's UUID first
+
+    Returns:
+        Network overview records in the integration API's shape
+    """
+    resolved_site_id = await client.resolve_site_id(site_id)
+    networks: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        response = await client.get(
+            settings.get_integration_path(f"sites/{resolved_site_id}/networks"),
+            params={"offset": offset, "limit": _INTEGRATION_NETWORK_PAGE_SIZE},
+        )
+        batch = response if isinstance(response, list) else response.get("data", [])
+        if not batch:
+            break
+        networks.extend(batch)
+        if len(batch) < _INTEGRATION_NETWORK_PAGE_SIZE:
+            break
+        offset += len(batch)
+    return networks
+
+
+def _match_integration_network(
+    legacy: dict[str, Any], integration_networks: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Find the integration API record for a legacy ``networkconf`` record.
+
+    The two APIs use different IDs, so the match is on name and VLAN. The
+    default network has no VLAN in the legacy record and ``vlanId`` 1 in the
+    integration API.
+
+    Args:
+        legacy: Raw ``rest/networkconf`` record
+        integration_networks: Records from ``_list_integration_networks``
+
+    Returns:
+        The matching integration record, or None
+    """
+    name = legacy.get("name")
+    raw_vlan = legacy.get("vlan")
+    try:
+        vlan = int(raw_vlan) if raw_vlan not in (None, "") else 1
+    except (TypeError, ValueError):
+        vlan = 1
+    candidates = [n for n in integration_networks if n.get("name") == name]
+    for network in candidates:
+        if network.get("vlanId") == vlan:
+            return network
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _router_summary(
+    integration_network: dict[str, Any], devices: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Describe which device routes a network.
+
+    Args:
+        integration_network: Integration API network record
+        devices: Integration API device records, used to name a routing switch
+
+    Returns:
+        ``type`` (gateway, switch or third_party), the raw ``management`` value,
+        ``device_id``, ``device_name``, ``device_mac`` and the integration
+        ``network_id``
+    """
+    management = str(integration_network.get("management") or "").upper()
+    device_id = integration_network.get("deviceId")
+    summary: dict[str, Any] = {
+        "type": ROUTER_TYPES.get(management, management.lower() or None),
+        "management": management or None,
+        "device_id": device_id,
+        "device_name": None,
+        "device_mac": None,
+        "network_id": integration_network.get("id"),
+    }
+    if device_id and devices:
+        for device in devices:
+            if device.get("id") == device_id:
+                summary["device_name"] = device.get("name")
+                summary["device_mac"] = device.get("macAddress")
+                break
+    return summary
+
+
+async def _lookup_routers(
+    client: UniFiClient, settings: Settings, site_id: str, legacy_records: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Look up the router of each legacy network record with one integration API pass.
+
+    Args:
+        client: Authenticated UniFi client
+        settings: Application settings
+        site_id: Site identifier
+        legacy_records: Raw ``rest/networkconf`` records
+
+    Returns:
+        One entry per record, in order: ``{"router": {...}}``, or
+        ``{"router": None, "router_error": "..."}`` when the integration API
+        cannot answer for that record
+    """
+    if not legacy_records:
+        return []
+    try:
+        integration_networks = await _list_integration_networks(client, settings, site_id)
+        matches = [_match_integration_network(r, integration_networks) for r in legacy_records]
+        devices = None
+        if any(m and m.get("deviceId") for m in matches):
+            devices = await _list_integration_devices(client, settings, site_id)
+    except (APIError, AuthenticationError, NetworkError) as exc:
+        failure = {"router": None, "router_error": f"Integration API lookup failed: {exc}"}
+        return [dict(failure) for _ in legacy_records]
+    return [
+        (
+            {"router": _router_summary(match, devices)}
+            if match is not None
+            else {
+                "router": None,
+                "router_error": "No integration API network matches this name and VLAN",
+            }
+        )
+        for match in matches
+    ]
 
 
 @read_tool
 async def get_network_details(site_id: str, network_id: str, settings: Settings) -> dict[str, Any]:
-    """Get detailed network configuration.
+    """Get detailed network configuration, including which device routes it.
+
+    The ``router`` field comes from the integration API
+    (``/v1/sites/{siteId}/networks``) and describes who routes the network:
+
+    - ``type``: ``gateway`` (the UniFi gateway), ``switch`` (a Layer 3
+      switch) or ``third_party`` (no UniFi router; the integration API calls
+      this ``UNMANAGED``)
+    - ``management``: the raw integration API value (GATEWAY, SWITCH, UNMANAGED)
+    - ``device_id``, ``device_name``, ``device_mac``: the routing switch,
+      set only when ``type`` is ``switch``
+    - ``network_id``: the network's integration API UUID, which differs from
+      the legacy ``id``
+
+    The record is matched to the legacy network on name and VLAN. When the
+    integration API cannot answer (older firmware, no match), ``router`` is
+    None and ``router_error`` says why.
 
     Args:
         site_id: Site identifier
-        network_id: Network identifier
+        network_id: Network identifier (the legacy ``_id``)
         settings: Application settings
 
     Returns:
-        Network details dictionary
+        Network details dictionary with ``router``
 
     Raises:
         ResourceNotFoundError: If network not found
@@ -42,8 +209,11 @@ async def get_network_details(site_id: str, network_id: str, settings: Settings)
         for network_data in networks_data:
             if network_data.get("_id") == network_id:
                 network = Network(**network_data)
+                details = network.model_dump()
+                (router,) = await _lookup_routers(client, settings, site_id, [network_data])
+                details.update(router)
                 logger.info(sanitize_log_message(f"Retrieved network details for {network_id}"))
-                return network.model_dump()
+                return details
 
         raise ResourceNotFoundError("network", network_id)
 
@@ -55,7 +225,12 @@ async def list_vlans(
     limit: int | None = None,
     offset: int | None = None,
 ) -> list[dict[str, Any]]:
-    """List all VLANs in a site.
+    """List all VLANs in a site, with the router of each.
+
+    Each entry has the ``router`` object that ``get_network_details``
+    returns (or ``router: None`` and ``router_error``). The routers come from
+    one integration API list, plus a device list when a switch routes any
+    network.
 
     Args:
         site_id: Site identifier
@@ -83,8 +258,12 @@ async def list_vlans(
         # Apply pagination
         paginated = networks_data[offset : offset + limit]
 
-        # Parse into Network models
-        networks = [Network(**n).model_dump() for n in paginated]
+        # Parse into Network models and add each network's router
+        routers = await _lookup_routers(client, settings, site_id, paginated)
+        networks = [
+            {**Network(**n).model_dump(), **router}
+            for n, router in zip(paginated, routers, strict=True)
+        ]
 
         logger.info(sanitize_log_message(f"Retrieved {len(networks)} VLANs for site '{site_id}'"))
         return networks

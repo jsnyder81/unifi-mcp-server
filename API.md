@@ -1457,15 +1457,22 @@ result = await mcp.call_tool("list_matter_thread_clients", {
 
 #### `get_network_details`
 
-Get detailed network configuration.
+Get detailed network configuration, including which device routes the network.
 
 **Parameters:**
 
 - `site_id` (string, required): Site identifier
-- `network_id` (string, required): Network ID
+- `network_id` (string, required): Network ID (the legacy `_id`)
 
 **Returns:**
-Object containing network configuration.
+Object containing network configuration and a `router` object:
+
+- `type`: `gateway` (the UniFi gateway), `switch` (a Layer 3 switch) or `third_party` (no UniFi router)
+- `management`: the integration API value (`GATEWAY`, `SWITCH` or `UNMANAGED`)
+- `device_id`, `device_name`, `device_mac`: the routing switch; set only when `type` is `switch`
+- `network_id`: the network's integration API UUID, which differs from the legacy `id`
+
+`router` comes from the integration API (`GET /v1/sites/{siteId}/networks`) and is matched to the legacy record on name and VLAN. If the integration API cannot answer, `router` is `null` and `router_error` says why.
 
 **Example:**
 
@@ -1485,7 +1492,15 @@ result = await mcp.call_tool("get_network_details", {
   "purpose": "corporate",
   "vlan_id": 1,
   "ip_subnet": "192.168.1.0/24",
-  "dhcpd_enabled": true
+  "dhcpd_enabled": true,
+  "router": {
+    "type": "switch",
+    "management": "SWITCH",
+    "device_id": "3f1c2a4e-1111-4222-8333-944455556666",
+    "device_name": "Core Switch",
+    "device_mac": "bb:bb:bb:bb:bb:bb",
+    "network_id": "8c2d6f0a-2222-4333-8444-a55566667777"
+  }
 }
 ```
 
@@ -2570,13 +2585,58 @@ networks = await mcp.call_tool("get_zone_networks", {
 
 #### `create_network`
 
-Create a new network/VLAN.
+Create a new network/VLAN and choose which device routes it.
 
-**Parameters:** `site_id`, `name`, `vlan_id`, `subnet`, `purpose`, `dhcp_enabled`, DHCP settings, **`confirm`**, **`dry_run`**
+**Parameters:** `site_id`, `name`, `vlan_id`, `subnet`, `router`, `purpose`, `dhcp_enabled`, DHCP settings, **`confirm`**, **`dry_run`**
 
-#### `update_network` & `delete_network`
+`router` matches the Router menu in the UniFi UI:
 
-Modify or remove networks. Requires `confirm=True`.
+| `router` | Who routes the network | API used | Notes |
+|----------|------------------------|----------|-------|
+| `gateway` (default) | The UniFi gateway | Legacy `rest/networkconf` | Unchanged behaviour. `subnet` is required; every `purpose` and DHCP option applies |
+| `third_party` | A router outside UniFi; UniFi only carries the VLAN | Integration `POST /v1/sites/{siteId}/networks`, `management: UNMANAGED` | Do not pass `subnet`, DHCP ranges, DNS or `domain_name`. `purpose` must stay `corporate` |
+| A switch's device ID or MAC | That Layer 3 switch | Integration API, `management: SWITCH` | `subnet` is the switch's address (`10.0.30.1/24`; a network address gives the switch the first host). DHCP runs on the switch; the range defaults to the rest of the subnet. `purpose` must be `corporate` |
+
+The integration API paths take VLAN 2-4009, reply with the integration record (camelCase) plus a `router` summary, and need UniFi Network 11.0 or later. A dry run returns the planned body without calling the controller; given a MAC, it leaves `deviceId` unset and resolves it at run time. The controller rejects a switch that cannot route at Layer 3. These paths are verified against the 11.1.58 spec and mocks, not on hardware.
+
+```python
+await mcp.call_tool("create_network", {
+    "site_id": "default",
+    "name": "Servers",
+    "vlan_id": 30,
+    "subnet": "10.0.30.1/24",
+    "router": "bb:bb:bb:bb:bb:bb",
+    "confirm": True
+})
+```
+
+#### `update_network`
+
+Modify a network, or move it to another router. Requires `confirm=True`.
+
+**Parameters:** `site_id`, `network_id`, `name`, `vlan_id`, `subnet`, DHCP settings, `router`, **`confirm`**, **`dry_run`**
+
+`router` takes the same values as on `create_network`. Without `router` it updates the legacy record as before. With `router` it moves the network to that router through `PUT /v1/sites/{siteId}/networks/{id}`, applying `name`, `vlan_id`, `subnet` and the DHCP arguments in the same request:
+
+- The network's current integration record is read and converted. The address, prefix, DHCP range, lease time, DNS, DHCP guarding, isolation and cellular backup settings carry over. Fields the new router type does not accept (gateway NAT, NTP, PXE and similar DHCP options, zone, mDNS, IPv6) are dropped when moving to a switch.
+- Moving a third-party network to the gateway or a switch needs `subnet`. Moving to a third-party router refuses subnet and DHCP arguments.
+- A dry run makes the GET requests and returns `current_router`, the `endpoint` and the `would_update` body, without writing.
+- The reply is the integration record with `router` and `previous_router` summaries.
+
+Verified against the 11.1.58 spec and mocks only. The controller may refuse some moves, so dry-run first.
+
+```python
+await mcp.call_tool("update_network", {
+    "site_id": "default",
+    "network_id": "507f191e810c19729de860ea",
+    "router": "bb:bb:bb:bb:bb:bb",
+    "dry_run": True
+})
+```
+
+#### `delete_network`
+
+Remove a network. Requires `confirm=True`.
 
 #### `update_site_to_site_vpn`
 

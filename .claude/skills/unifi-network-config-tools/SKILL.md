@@ -97,6 +97,17 @@ Rules for them:
 - Assert the request body: `client.put.call_args[1]["json_data"]`.
 - When a tool checks the API mode, set `settings.api_type = APIType.LOCAL` on the settings fixture.
 
+## Network routers
+
+The integration API's `management` field says who routes a network: `GATEWAY`, `SWITCH` (a Layer 3 switch; `deviceId` is its integration device ID) or `UNMANAGED` (a third-party router). The legacy `rest/networkconf` record does not document it.
+
+- `get_network_details` and `list_vlans` read `GET /v1/sites/{siteId}/networks` (paged, `_list_integration_networks` in `src/tools/networks.py`), match each legacy record on name and VLAN, and add `router`. An integration failure gives `router: None` and `router_error`; it never fails the read.
+- `create_network(router=...)`: `gateway` keeps the legacy path. `third_party` and a switch ID or MAC post to the integration API (`_create_integration_network` in `src/tools/network_config.py`). A MAC is resolved with `_list_integration_devices` from `src/tools/devices.py`.
+- v1 network IDs are UUIDs and differ from the legacy `_id`.
+- `update_network(router=...)` moves a network to another router (`_change_network_router`): legacy GET, integration list match, integration details GET, then a full typed PUT built by `_router_change_body`. It keeps the address, DHCP, guarding, isolation and cellular settings, drops fields the target type rejects (`_SWITCH_*`/`_GATEWAY_*` field lists, from the 11.1.58 spec), and its dry run makes the GETs but no PUT. Without `router` the legacy path is unchanged.
+- `get_network_details` and `list_vlans` both add `router` through `_lookup_routers`, one integration list per call.
+- The body schemas are in `docs/UNIFI_API.md` (Networks). The switch and third-party paths are verified against the 11.1.58 spec and mocks only.
+
 ## Firmware gotchas
 
 - Mock-only tests once passed for endpoints that do not exist (`rest/qosprofile`, `rest/wanconf`). Before you add an endpoint, find it in `docs/UNIFI_API.md` or a spec snapshot in `scripts/`, and say if it is not verified on hardware.

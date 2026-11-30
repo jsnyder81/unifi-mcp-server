@@ -5350,7 +5350,7 @@
       }
     },
     {
-      "description": "Create a new network/VLAN.",
+      "description": "Create a new network/VLAN and choose which device routes it.\n\n``router`` picks the router, as the Router menu in the UniFi UI does:\n\n- ``\"gateway\"`` (default): the UniFi gateway routes the network. Uses the\n  legacy ``rest/networkconf`` API, so ``purpose`` and every DHCP option apply,\n  and the reply is the raw legacy record.\n- ``\"third_party\"``: a router outside UniFi routes it, and UniFi only\n  carries the VLAN. Creates an integration API ``UNMANAGED`` network. Do not\n  pass ``subnet``, DHCP ranges, DNS or ``domain_name``.\n- A switch's device ID (from ``list_devices``) or MAC address: that\n  Layer 3 switch routes the network. Creates an integration API ``SWITCH``\n  network; ``subnet`` is the switch's address on it. ``purpose`` must be\n  ``corporate``. The controller rejects a switch without Layer 3 routing.\n\nThird-party and switch routers use ``POST /v1/sites/{siteId}/networks``\n(UniFi Network API 11.0+), allow VLAN 2-4009 and return the integration\nAPI record (camelCase) with a ``router`` summary added. Verified against\nthe 11.1.58 spec and mocks only, not on hardware.",
       "examples": [
         {
           "arguments": {
@@ -5358,7 +5358,6 @@
             "dry_run": true,
             "name": "example-name",
             "site_id": "example-id",
-            "subnet": "example-subnet",
             "vlan_id": 1
           },
           "tool": "create_network"
@@ -5498,7 +5497,12 @@
           },
           "purpose": {
             "default": "corporate",
-            "description": "Network purpose (corporate, guest, vlan-only)",
+            "description": "Network purpose (corporate, guest, vlan-only, wan). Gateway only.",
+            "type": "string"
+          },
+          "router": {
+            "default": "gateway",
+            "description": "\"gateway\", \"third_party\", or a switch's device ID or MAC",
             "type": "string"
           },
           "site_id": {
@@ -5506,19 +5510,26 @@
             "type": "string"
           },
           "subnet": {
-            "description": "Network subnet in CIDR notation (e.g., \"192.168.1.0/24\")",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Network subnet in CIDR notation (e.g., \"192.168.1.1/24\").\nRequired for the gateway and switch routers."
           },
           "vlan_id": {
-            "description": "VLAN ID (1-4094)",
+            "description": "VLAN ID (1-4094 for the gateway, 2-4009 otherwise)",
             "type": "integer"
           }
         },
         "required": [
           "site_id",
           "name",
-          "vlan_id",
-          "subnet"
+          "vlan_id"
         ],
         "type": "object"
       },
@@ -11660,7 +11671,7 @@
       }
     },
     {
-      "description": "Get detailed network configuration.",
+      "description": "Get detailed network configuration, including which device routes it.\n\nThe ``router`` field comes from the integration API\n(``/v1/sites/{siteId}/networks``) and describes who routes the network:\n\n- ``type``: ``gateway`` (the UniFi gateway), ``switch`` (a Layer 3\n  switch) or ``third_party`` (no UniFi router; the integration API calls\n  this ``UNMANAGED``)\n- ``management``: the raw integration API value (GATEWAY, SWITCH, UNMANAGED)\n- ``device_id``, ``device_name``, ``device_mac``: the routing switch,\n  set only when ``type`` is ``switch``\n- ``network_id``: the network's integration API UUID, which differs from\n  the legacy ``id``\n\nThe record is matched to the legacy network on name and VLAN. When the\nintegration API cannot answer (older firmware, no match), ``router`` is\nNone and ``router_error`` says why.",
       "examples": [
         {
           "arguments": {
@@ -11686,7 +11697,7 @@
             "description": "Controller to run against (see list_controllers). Defaults to the controller chosen with select_controller, then the server default."
           },
           "network_id": {
-            "description": "Network identifier",
+            "description": "Network identifier (the legacy ``_id``)",
             "type": "string"
           },
           "site_id": {
@@ -20258,7 +20269,7 @@
       }
     },
     {
-      "description": "List all VLANs in a site.",
+      "description": "List all VLANs in a site, with the router of each.\n\nEach entry has the ``router`` object that ``get_network_details``\nreturns (or ``router: None`` and ``router_error``). The routers come from\none integration API list, plus a device list when a switch routes any\nnetwork.",
       "examples": [
         {
           "arguments": {
@@ -26095,7 +26106,7 @@
       }
     },
     {
-      "description": "Update an existing network.\n\nNote: Network purpose (corporate, guest, vlan-only) cannot be changed after\ncreation. To change purpose, delete and recreate the network.",
+      "description": "Update an existing network, or move it to another router.\n\nNote: Network purpose (corporate, guest, vlan-only) cannot be changed after\ncreation. To change purpose, delete and recreate the network.\n\nWithout ``router`` the tool updates the legacy ``rest/networkconf``\nrecord, as before. With ``router`` (``\"gateway\"``, ``\"third_party\"``, or a\nLayer 3 switch's device ID or MAC) it moves the network to that router\nthrough the integration API (``PUT /v1/sites/{siteId}/networks/{id}``),\napplying the other arguments in the same request:\n\n- The current integration record is read and converted: the address,\n  prefix, DHCP range, DNS, isolation and cellular backup settings carry\n  over, and fields the new router type does not accept are dropped.\n- Moving a third-party network to the gateway or a switch needs ``subnet``.\n  Moving to a third-party router refuses subnet and DHCP arguments.\n- A dry run reads the network (GET only) and returns the PUT body.\n- The reply is the integration record (camelCase) with ``router`` and\n  ``previous_router`` summaries.\n\nThe router change is verified against the UniFi Network API 11.1.58 spec\nand mocks only, not on hardware; the controller may refuse some moves.",
       "examples": [
         {
           "arguments": {
@@ -26257,6 +26268,18 @@
           "network_id": {
             "description": "Network ID",
             "type": "string"
+          },
+          "router": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Move the network to this router: \"gateway\", \"third_party\", or a\nswitch's device ID or MAC. None (default) keeps the router."
           },
           "site_id": {
             "description": "Site identifier",

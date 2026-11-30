@@ -69,6 +69,10 @@ Treat this as the source of truth for Network API shape when verifying endpoint 
 
 ## Version History
 
+### v11.1.58 (November 2026, partial)
+
+Spec snapshot filed as `scripts/scraped-api-spec-v11.1.58.json` (2026-11-30) and diffed against v11.0.97: 79 operations on 47 paths (was 73 on 44), none removed. Added: the six Hotspot Guests operations (`GET`/`DELETE /v1/sites/{siteId}/hotspot/guests`, `GET`/`DELETE /hotspot/guests/{guestId}`, `POST`/`DELETE /hotspot/guests/{guestId}/personal-wifi-password`), a `DOMAIN` firewall-policy source filter (`IntegrationFirewallPolicySourceDomainFilterDto`), and `WAN` in the network-reference `resourceType` enum. `Guest authorization details` and the firewall-policy network filter descriptions also changed. Only the [Networks](#networks) section has been re-verified against this version; the Hotspot Guests endpoints are not documented here or implemented yet, and the rest of this document still reflects v11.0.97.
+
 ### v11.0.97 (October 2026)
 
 Verified against the canonical OpenAPI spec snapshot (`scripts/scraped-api-spec-v11.0.97.json`, audit 2026-10-27). Endpoint count unchanged (73 total, 44 paths) — the Integration API surface has been stable since v10.3.55; all 73 operations confirmed covered by this document. Two optional fields were added to the live spec: `reportFlowEnabled` (boolean) on the firewall-policy create/read/patch schemas, and a `DISABLED` enum value on the read-only `Wireless radio overview` schema's `txPowerMode` field. Neither reaches this server's current implementation: firewall policy CRUD and AP radio configuration both call the v2 local API / legacy `rest/device` endpoints rather than the public Integration API paths these fields belong to (`/v1/sites/{siteId}/firewall/policies/*`), per the existing architecture documented in `DEVELOPMENT_PLAN.md` §2.1. Recorded as a documented, not-yet-implemented capability rather than acted on, since confirming the v2/legacy endpoints' own field support needs a live controller. Also reconfirmed Protect unchanged at v7.3.70 against the pinned v7.3.68 snapshot (same 74 operations, 55 paths, 302 schemas, zero property changes). See `DEVELOPMENT_PLAN.md` §2.3 for the full audit findings.
@@ -764,16 +768,19 @@ Perform an action on a specific connected client.
 
 Endpoints for creating, updating, deleting, and inspecting network configurations including VLANs, DHCP, NAT, and IPv4/IPv6 settings.
 
-> **API Limitations (verified 2026-04-13):**
-> - The v1 Network API only exposes `management`, `name`, `enabled`, `vlanId`, and `dhcpGuarding`. DHCP range, subnet, purpose, and isolation settings are NOT available through the v1 API.
-> - The legacy REST API (`/rest/networkconf`) exposes more fields (DHCP, subnet, purpose) but `purpose` is **immutable after creation**.
-> - **Network-level client isolation** ("Isolate Network" in the UI) is not available through any documented API. Use `clientIsolationEnabled` on WiFi Broadcasts for SSID-level isolation instead.
-> - The legacy REST API uses `"vlan"` (not `"vlan_id"`) for the VLAN number field.
+> **Spec notes (UniFi Network API 11.1.58 `openapi.json`, 2026-11-30):**
+> - A v1 network is one of three types, chosen by the `management` discriminator. It is the **Router** setting in the UniFi UI: `GATEWAY` (the UniFi gateway routes it), `SWITCH` (a Layer 3 switch routes it; `deviceId` names the switch) or `UNMANAGED` (a third-party router; UniFi only carries the VLAN).
+> - `GATEWAY` and `SWITCH` networks expose subnet, DHCP, isolation and more through `ipv4Configuration` and the type-specific fields below. The spec is filed as `scripts/scraped-api-spec-v11.1.58.json`; the same subtypes are in the 11.0.97 snapshot (`scripts/scraped-api-spec-v11.0.97.json`). The earlier note that v1 exposes only `management`, `name`, `enabled`, `vlanId` and `dhcpGuarding` applied to older firmware (verified 2026-04-13).
+> - `isolationEnabled` on `GATEWAY` and `SWITCH` networks is the UI's "Isolate Network". It has not been verified on hardware. `clientIsolationEnabled` on WiFi Broadcasts remains the SSID-level setting.
+> - v1 network IDs are UUIDs and differ from the legacy `rest/networkconf` `_id`. `get_network_details` matches the two on name and VLAN.
+> - The legacy REST API (`/rest/networkconf`) uses `"vlan"` (not `"vlan_id"`) for the VLAN number, and its `purpose` is **immutable after creation**.
+> - MCP coverage: `get_network_details` and `list_vlans` read the router from `GET /networks`; `create_network` posts `SWITCH` and `UNMANAGED` networks and `update_network` moves a network between router types with `GET` + `PUT /networks/{networkId}` (`router` argument on both). The other gateway-only fields (zone, mDNS, internet access, IPv6, DHCP relay) are carried over but not settable yet.
 
 ### List Networks
 
 - **Method:** `GET`
 - **Endpoint:** `/v1/sites/{siteId}/networks`
+- **Operation:** `getNetworksOverviewPage`
 
 **Path Parameters:**
 
@@ -785,27 +792,87 @@ Endpoints for creating, updating, deleting, and inspecting network configuration
 
 | Parameter | Type | Default |
 |-----------|------|---------|
-| `offset` | number | 0 |
-| `limit` | number | 25 |
+| `offset` | integer | 0 |
+| `limit` | integer (0-200) | 25 |
 | `filter` | string | - |
 
-**Response:** `200 OK`
+**Filterable properties:**
+
+| Property | Type | Functions |
+|----------|------|-----------|
+| `management` | STRING | `eq` `ne` `in` `notIn` |
+| `id` | UUID | `eq` `ne` `in` `notIn` |
+| `name` | STRING | `eq` `ne` `in` `notIn` `like` |
+| `enabled` | BOOLEAN | `eq` `ne` |
+| `vlanId` | INTEGER | `eq` `ne` `gt` `ge` `lt` `le` `in` `notIn` |
+| `deviceId` | UUID | `eq` `ne` `in` `notIn` `isNull` `isNotNull` |
+| `metadata.origin` | STRING | `eq` `ne` `in` `notIn` |
+
+**Response:** `200 OK`. A page (`offset`, `limit`, `count`, `totalCount`, `data`) of network overviews: `management`, `id`, `name`, `enabled`, `vlanId`, `metadata.origin`, `default`. In the spec, `deviceId` is in the switch-managed overview and is filterable.
 
 ### Create Network
 
 - **Method:** `POST`
 - **Endpoint:** `/v1/sites/{siteId}/networks`
-- **Response:** `201 Created`
+- **Response:** `201 Created` with the network details
 
-**Request Body:**
+**Request Body (all types):**
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `management` | string | Yes | `UNMANAGED`, `GATEWAY`, or `SWITCH` |
+| `management` | string | Yes | `GATEWAY`, `SWITCH` or `UNMANAGED` (selects the body variant) |
 | `name` | string | Yes | Network name |
 | `enabled` | boolean | Yes | Enable/disable |
-| `vlanId` | integer (int32) | Yes | VLAN ID (2-4000) |
-| `dhcpGuarding` | object | No | DHCP Guarding settings |
+| `vlanId` | integer (int32) | Yes | 1-4009. Must be 1 for the default network and 2 or more for additional networks |
+| `dhcpGuarding` | object | No | `trustedDhcpServerIpAddresses[]`. Omitted or null disables DHCP guarding |
+
+**`management: GATEWAY` adds:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `isolationEnabled` | boolean | Yes | Isolate this network from all other networks |
+| `cellularBackupEnabled` | boolean | Yes | Allow cellular data when the WAN connections are down |
+| `internetAccessEnabled` | boolean | Yes | Allow internet access for devices on this network |
+| `ipv4Configuration` | object | Yes | Gateway-managed IPv4 configuration (below) |
+| `zoneId` | string (uuid) | No | Firewall zone |
+| `mdnsForwardingEnabled` | boolean | No | Take part in mDNS forwarding; null uses the site setting |
+| `ipv6Configuration` | object | No | `interfaceType` `PREFIX_DELEGATION` or `STATIC`, `clientAddressAssignment`, `routerAdvertisement`, `dnsServerIpAddressesOverride` (max 4), `additionalHostIpSubnets` (max 4). Omitted or null means no IPv6 |
+
+**`management: SWITCH` adds:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `deviceId` | string (uuid) | Yes | The Layer 3 switch that routes this network (integration API device ID) |
+| `isolationEnabled` | boolean | Yes | Isolate this network from all other networks |
+| `cellularBackupEnabled` | boolean | Yes | Allow cellular data when the WAN connections are down |
+| `ipv4Configuration` | object | Yes | Switch-managed IPv4 configuration (below) |
+
+**`management: UNMANAGED`** (third-party router) adds nothing: only the common fields.
+
+**`ipv4Configuration`:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `hostIpAddress` | string | Yes | The router's address on the network |
+| `prefixLength` | integer | Yes | 8-30 |
+| `autoScaleEnabled` | boolean | Yes | Grow the subnet with the number of active DHCP leases |
+| `additionalHostIpSubnets` | string[] | No | 1-64 extra subnets on the VLAN |
+| `dhcpConfiguration` | object | No | `mode` `SERVER` or `RELAY`. Omitted or null means no DHCP |
+| `natOutboundIpAddressConfiguration` | object[] | No | Gateway only. NAT source address per WAN; must list every WAN with a `static` or `PPPoE` IPv4 connection |
+
+**`dhcpConfiguration`, `mode: SERVER`:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `ipAddressRange` | object | Yes | `start`, `stop` |
+| `leaseTimeSeconds` | integer | Yes | 0-31536000 |
+| `pingConflictDetectionEnabled` | boolean | Gateway: yes | Gateway only |
+| `gatewayIpAddressOverride` | string | No | Gateway handed to clients; null uses the default |
+| `dnsServerIpAddressesOverride` | string[] | No | 1-4 DNS servers; none selects them automatically |
+| `domainName` | string | No | Domain name |
+| `pxeConfiguration`, `ntpServerIpAddresses` (max 2), `option43Value`, `tftpServerAddress`, `timeOffsetSeconds`, `wpadUrl`, `winsServerIpAddresses` (max 2) | | No | Gateway only |
+
+**`dhcpConfiguration`, `mode: RELAY`:** `dhcpServerIpAddresses[]` (required).
 
 ### Get Network Details
 
@@ -815,28 +882,18 @@ Endpoints for creating, updating, deleting, and inspecting network configuration
 **Response:** `200 OK`
 
 **Response Fields:**
-- `management` – `UNMANAGED`, `GATEWAY`, or `SWITCH`
-- `id`, `name`, `enabled`
-- `vlanId` (2–4000)
-- `metadata.origin`
-- `dhcpGuarding.trustedDhcpServerIpAddresses[...]`
+- Common: `management`, `id`, `name`, `enabled`, `vlanId`, `metadata.origin` (`USER_DEFINED`, `SYSTEM_DEFINED` or `ORCHESTRATED`), `dhcpGuarding`, `default`
+- `GATEWAY`: also `isolationEnabled`, `cellularBackupEnabled`, `internetAccessEnabled`, `mdnsForwardingEnabled`, `zoneId`, `ipv4Configuration`, `ipv6Configuration`
+- `SWITCH`: also `deviceId`, `isolationEnabled`, `cellularBackupEnabled`, `ipv4Configuration`
+- `UNMANAGED`: the common fields only
 
 ### Update Network
 
 - **Method:** `PUT`
 - **Endpoint:** `/v1/sites/{siteId}/networks/{networkId}`
+- **Response:** `200 OK` with the network details
 
-**Request Body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `management` | string | Yes | `UNMANAGED`, `GATEWAY`, or `SWITCH` |
-| `name` | string | Yes | Network name (non-empty) |
-| `enabled` | boolean | Yes | Enable/disable |
-| `vlanId` | integer | Yes | VLAN ID (2-4000) |
-| `dhcpGuarding` | object | No | DHCP Guarding settings (null to disable) |
-
-**Response:** `200 OK`
+**Request Body:** the same full object as Create Network, chosen by `management`. PUT replaces the whole network, so read it first and send every required field of its type.
 
 ### Delete Network
 
@@ -847,8 +904,9 @@ Endpoints for creating, updating, deleting, and inspecting network configuration
 
 | Parameter | Type | Default |
 |-----------|------|---------|
-| `cascade` | boolean | false |
 | `force` | boolean | false |
+
+The 11.1.58 spec has no `cascade` parameter.
 
 **Response:** `200 OK`
 
