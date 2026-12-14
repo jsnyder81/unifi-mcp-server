@@ -600,6 +600,10 @@ WORKFLOWS: tuple[WorkflowSpec, ...] = (
                 "Per-port overrides set on this device.",
             ),
             EvidenceTool(
+                "get_switchport_config",
+                "Effective configuration for a single switch port joined with its port profile.",
+            ),
+            EvidenceTool(
                 "get_port_mappings",
                 "Switch port to client and device mapping.",
             ),

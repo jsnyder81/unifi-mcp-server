@@ -1360,57 +1360,9 @@ async def set_device_port_overrides(
                 json_data=device_payload,
             )
 
-            async def read_and_check_overrides() -> tuple[bool, dict[str, Any]]:
-                """Re-read the device and compare caller-requested override fields."""
-                verified_response = await client.get(f"/ea/sites/{site_id}/stat/device")
-                verified_devices: list[dict[str, Any]] = (
-                    verified_response
-                    if isinstance(verified_response, list)
-                    else verified_response.get("data", [])
-                )
-                verified_device = find_device(verified_devices, device_id)
-                observed_overrides = (
-                    [dict(override) for override in verified_device.get("port_overrides", [])]
-                    if verified_device
-                    else []
-                )
-                mismatched_ports: list[dict[str, Any]] = []
-                for requested in port_overrides:
-                    observed = next(
-                        (
-                            override
-                            for override in observed_overrides
-                            if override.get("port_idx") == requested["port_idx"]
-                        ),
-                        None,
-                    )
-                    mismatched_fields = [
-                        key
-                        for key, value in requested.items()
-                        if observed is None or observed.get(key) != value
-                    ]
-                    if mismatched_fields:
-                        mismatched_ports.append(
-                            {
-                                "port_idx": requested["port_idx"],
-                                "fields": mismatched_fields,
-                                "observed": _safe_port_override_state(observed),
-                            }
-                        )
-                return not (verified_device is None or mismatched_ports), {
-                    "device": verified_device,
-                    "overrides": observed_overrides,
-                    "device_found": verified_device is not None,
-                    "mismatched_ports": mismatched_ports,
-                }
-
-            verified, observed_state = await poll_until(read_and_check_overrides)
-            if not verified:
-                raise ValidationError(
-                    "Port override verification failed; write was applied; state not rolled back. "
-                    f"observed_state={{'device_found': {observed_state['device_found']}, "
-                    f"'mismatched_ports': {observed_state['mismatched_ports']}}}"
-                )
+            observed_state = await _verify_device_port_overrides(
+                client, site_id, device_id, port_overrides
+            )
             verified_device = observed_state["device"]
             observed_overrides = observed_state["overrides"]
 
@@ -1483,3 +1435,489 @@ async def get_device_by_mac(
 
         logger.info(sanitize_log_message(f"Retrieved device by MAC in site '{site_id}'"))
         return devices[0]
+
+
+def _find_device_by_id_or_name(
+    devices: list[dict[str, Any]],
+    device_id_or_name: str,
+) -> dict[str, Any] | None:
+    """Resolve a device by legacy ID, external UUID, MAC, exact name, or IP.
+
+    Raises:
+        ValidationError: If multiple devices share the same name or IP
+    """
+    matched = find_device(devices, device_id_or_name)
+    if matched is not None:
+        return matched
+
+    needle = device_id_or_name.strip().lower()
+    name_matches = [
+        d
+        for d in devices
+        if isinstance(d, dict)
+        and isinstance(d.get("name"), str)
+        and d["name"].strip().lower() == needle
+    ]
+    if len(name_matches) > 1:
+        candidates = ", ".join(str(d.get("_id") or d.get("mac") or "unknown") for d in name_matches)
+        raise ValidationError(
+            f"Multiple devices match name '{device_id_or_name}' ({candidates}); "
+            "specify device ID or MAC address."
+        )
+    if len(name_matches) == 1:
+        return name_matches[0]
+
+    ip_matches = [
+        d
+        for d in devices
+        if isinstance(d, dict)
+        and isinstance(d.get("ip"), str)
+        and d["ip"].strip().lower() == needle
+    ]
+    if len(ip_matches) > 1:
+        candidates = ", ".join(str(d.get("_id") or d.get("mac") or "unknown") for d in ip_matches)
+        raise ValidationError(
+            f"Multiple devices match IP '{device_id_or_name}' ({candidates}); "
+            "specify device ID or MAC address."
+        )
+    if len(ip_matches) == 1:
+        return ip_matches[0]
+
+    return None
+
+
+async def _verify_device_port_overrides(
+    client: UniFiClient,
+    site_id: str,
+    device_id: str,
+    requested_overrides: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Re-read the device until caller-requested port override fields match."""
+
+    async def read_and_check_overrides() -> tuple[bool, dict[str, Any]]:
+        """Re-read the device and compare caller-requested override fields."""
+        verified_response = await client.get(f"/ea/sites/{site_id}/stat/device")
+        verified_devices: list[dict[str, Any]] = (
+            verified_response
+            if isinstance(verified_response, list)
+            else verified_response.get("data", [])
+        )
+        verified_device = find_device(verified_devices, device_id)
+        observed_overrides = (
+            [dict(override) for override in verified_device.get("port_overrides", [])]
+            if verified_device
+            else []
+        )
+        mismatched_ports: list[dict[str, Any]] = []
+        for requested in requested_overrides:
+            observed = next(
+                (
+                    override
+                    for override in observed_overrides
+                    if override.get("port_idx") == requested["port_idx"]
+                ),
+                None,
+            )
+            mismatched_fields = [
+                key
+                for key, value in requested.items()
+                if observed is None or observed.get(key) != value
+            ]
+            if mismatched_fields:
+                mismatched_ports.append(
+                    {
+                        "port_idx": requested["port_idx"],
+                        "fields": mismatched_fields,
+                        "observed": _safe_port_override_state(observed),
+                    }
+                )
+        return not (verified_device is None or mismatched_ports), {
+            "device": verified_device,
+            "overrides": observed_overrides,
+            "device_found": verified_device is not None,
+            "mismatched_ports": mismatched_ports,
+        }
+
+    verified, observed_state = await poll_until(read_and_check_overrides)
+    if not verified:
+        raise ValidationError(
+            "Port override verification failed; write was applied; state not rolled back. "
+            f"observed_state={{'device_found': {observed_state['device_found']}, "
+            f"'mismatched_ports': {observed_state['mismatched_ports']}}}"
+        )
+    return observed_state
+
+
+def _first_defined(*values: Any) -> Any:
+    """Return the first non-None value, or None if all values are None."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _effective_port_enabled(
+    override: dict[str, Any],
+    table: dict[str, Any],
+    profile: dict[str, Any] | None,
+) -> bool | None:
+    """Derive whether a switch port is enabled from override, table, and profile."""
+    if override.get("enable") is not None:
+        return bool(override["enable"])
+    if override.get("op_mode") == "off":
+        return False
+    if table.get("enable") is not None:
+        return bool(table["enable"])
+    if table.get("op_mode") == "off":
+        return False
+    if profile and profile.get("forward") == "disabled":
+        return False
+    if override.get("op_mode") == "switch" or table.get("op_mode") == "switch":
+        return True
+    return None
+
+
+@read_tool
+async def get_switchport_config(
+    site_id: str,
+    device_id_or_name: str,
+    port_number: int,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Get the effective configuration for a single switch port.
+
+    Joins the device's ``port_table`` and ``port_overrides`` entries from
+    ``stat/device`` with the port's ``rest/portconf`` profile so callers see
+    both device-level overrides and profile-governed settings in one response.
+
+    Args:
+        site_id: Site identifier
+        device_id_or_name: Switch ID, external UUID, MAC address, name, or IP
+        port_number: 1-based switch port number
+        settings: Application settings
+
+    Returns:
+        Dictionary containing effective port settings, override status
+        (``has_override``, ``config_source``, ``override_fields``), live port
+        status fields, and the raw ``override`` and ``profile`` records
+
+    Raises:
+        ValidationError: If inputs are invalid or device name is ambiguous
+        ResourceNotFoundError: If the device or port cannot be found
+    """
+    site_id = validate_site_id(site_id)
+    if not device_id_or_name or not device_id_or_name.strip():
+        raise ValidationError("Device ID or name cannot be empty")
+    if isinstance(port_number, bool) or not isinstance(port_number, int):
+        raise ValidationError(f"Invalid port_number: {port_number!r}")
+
+    logger = get_logger(__name__, settings.log_level)
+
+    async with UniFiClient(settings) as client:
+        await client.authenticate()
+
+        response = await client.get(f"/ea/sites/{site_id}/stat/device")
+        all_devices: list[dict[str, Any]] = (
+            response if isinstance(response, list) else response.get("data", [])
+        )
+        device = _find_device_by_id_or_name(all_devices, device_id_or_name)
+        if not device:
+            raise ResourceNotFoundError("device", device_id_or_name)
+
+        if port_number < 1:
+            raise ResourceNotFoundError(
+                "switch_port", f"{device.get('_id', device_id_or_name)}:{port_number}"
+            )
+
+        raw_port_table: list[dict[str, Any]] = device.get("port_table", [])
+        raw_overrides: list[dict[str, Any]] = device.get("port_overrides", [])
+        table_entry = next(
+            (entry for entry in raw_port_table if entry.get("port_idx") == port_number),
+            None,
+        )
+        override_entry = next(
+            (entry for entry in raw_overrides if entry.get("port_idx") == port_number),
+            None,
+        )
+        if table_entry is None and override_entry is None:
+            raise ResourceNotFoundError(
+                "switch_port", f"{device.get('_id', device_id_or_name)}:{port_number}"
+            )
+
+        profile_response = await client.get(f"/ea/sites/{site_id}/rest/portconf")
+        profiles_by_id = _port_profiles_by_id(profile_response)
+
+    override = dict(override_entry) if override_entry else {}
+    table = dict(table_entry) if table_entry else {}
+    effective_portconf_id = override.get("portconf_id") or table.get("portconf_id")
+    profile = profiles_by_id.get(str(effective_portconf_id)) if effective_portconf_id else None
+    prof = profile or {}
+
+    override_fields = sorted(key for key in override if key != "port_idx")
+    has_override = bool(override_fields)
+
+    logger.info(
+        sanitize_log_message(
+            f"Retrieved switchport config for device '{device.get('_id')}' "
+            f"port {port_number} in site '{site_id}'"
+        )
+    )
+
+    return {
+        "device_id": device.get("_id"),
+        "device_name": device.get("name"),
+        "device_mac": device.get("mac"),
+        "device_model": device.get("model"),
+        "port_number": port_number,
+        "has_override": has_override,
+        "config_source": "override" if has_override else "profile",
+        "override_fields": override_fields,
+        "portconf_id": effective_portconf_id,
+        "profile_name": prof.get("name"),
+        "name": _first_defined(override.get("name"), table.get("name")),
+        "enabled": _effective_port_enabled(override, table, profile),
+        "op_mode": _first_defined(
+            override.get("op_mode"), table.get("op_mode"), prof.get("op_mode")
+        ),
+        "poe_mode": _first_defined(
+            override.get("poe_mode"), prof.get("poe_mode"), table.get("poe_mode")
+        ),
+        "native_networkconf_id": _first_defined(
+            override.get("native_networkconf_id"),
+            prof.get("native_networkconf_id"),
+            table.get("native_networkconf_id"),
+        ),
+        "tagged_vlan_mgmt": _first_defined(
+            override.get("tagged_vlan_mgmt"),
+            prof.get("tagged_vlan_mgmt"),
+            table.get("tagged_vlan_mgmt"),
+        ),
+        "tagged_networkconf_ids": _first_defined(
+            override.get("tagged_networkconf_ids"),
+            prof.get("tagged_networkconf_ids"),
+            table.get("tagged_networkconf_ids"),
+            [],
+        ),
+        "excluded_networkconf_ids": _first_defined(
+            override.get("excluded_networkconf_ids"),
+            prof.get("excluded_networkconf_ids"),
+            table.get("excluded_networkconf_ids"),
+            [],
+        ),
+        "voice_networkconf_id": _first_defined(
+            override.get("voice_networkconf_id"),
+            prof.get("voice_networkconf_id"),
+            table.get("voice_networkconf_id"),
+        ),
+        "forward": _first_defined(
+            override.get("forward"), prof.get("forward"), table.get("forward")
+        ),
+        "autoneg": _first_defined(
+            override.get("autoneg"), prof.get("autoneg"), table.get("autoneg")
+        ),
+        "speed": _first_defined(override.get("speed"), prof.get("speed"), table.get("speed")),
+        "full_duplex": _first_defined(
+            override.get("full_duplex"), prof.get("full_duplex"), table.get("full_duplex")
+        ),
+        "dot1x_ctrl": _first_defined(
+            override.get("dot1x_ctrl"), prof.get("dot1x_ctrl"), table.get("dot1x_ctrl")
+        ),
+        "lldpmed_enabled": _first_defined(
+            override.get("lldpmed_enabled"),
+            prof.get("lldpmed_enabled"),
+            table.get("lldpmed_enabled"),
+        ),
+        "up": table.get("up"),
+        "media": table.get("media"),
+        "is_uplink": table.get("is_uplink"),
+        "port_poe": table.get("port_poe"),
+        "poe_enable": table.get("poe_enable"),
+        "override": override if override_entry is not None else None,
+        "profile": dict(profile) if profile is not None else None,
+    }
+
+
+@write_tool
+async def update_switchport_config(
+    site_id: str,
+    device_id_or_name: str,
+    port_number: int,
+    settings: Settings,
+    portconf_id: str | None = None,
+    name: str | None = None,
+    poe_mode: str | None = None,
+    op_mode: str | None = None,
+    speed: int | None = None,
+    autoneg: bool | None = None,
+    full_duplex: bool | None = None,
+    native_networkconf_id: str | None = None,
+    tagged_vlan_mgmt: str | None = None,
+    tagged_networkconf_ids: list[str] | None = None,
+    excluded_networkconf_ids: list[str] | None = None,
+    voice_networkconf_id: str | None = None,
+    forward: str | None = None,
+    dot1x_ctrl: str | None = None,
+    lldpmed_enabled: bool | None = None,
+    confirm: bool | str = False,
+    dry_run: bool | str = False,
+) -> dict[str, Any]:
+    """Update a single switch port's override configuration (read-modify-write).
+
+    Reads the device record, merges only the fields explicitly supplied by the
+    caller into the target port's entry in ``port_overrides`` while preserving
+    untouched fields on that port and all other ports, PUTs the device record
+    back via ``rest/device/{device_id}``, and verifies requested fields via
+    ``stat/device`` read-back.
+
+    Args:
+        site_id: Site identifier
+        device_id_or_name: Switch ID, external UUID, MAC address, name, or IP
+        port_number: 1-based switch port number
+        settings: Application settings
+        portconf_id: Port profile ID to assign
+        name: Port display name / label
+        poe_mode: PoE mode override (auto, off, pasv24, passthrough)
+        op_mode: Port operating mode (e.g., switch, mirror, aggregate, off)
+        speed: Fixed port speed in Mbps
+        autoneg: Auto-negotiation enabled
+        full_duplex: Full duplex mode
+        native_networkconf_id: Native network configuration ID override
+        tagged_vlan_mgmt: Tagged VLAN management (auto, block_all, custom)
+        tagged_networkconf_ids: Tagged network configuration IDs (replaces list)
+        excluded_networkconf_ids: Excluded network configuration IDs (replaces list)
+        voice_networkconf_id: Voice network configuration ID override
+        forward: Legacy forwarding mode (all, native, customize, disabled)
+        dot1x_ctrl: 802.1X control mode override
+        lldpmed_enabled: LLDP-MED enabled override
+        confirm: Must be true to apply the change (required unless dry_run)
+        dry_run: Preview the change without opening a client or writing
+
+    Returns:
+        Dry-run preview dictionary or verified updated port override result
+
+    Raises:
+        ValidationError: If confirmation is missing, inputs are invalid,
+            no updates are provided, or read-back verification fails
+        ResourceNotFoundError: If the device or port cannot be found
+    """
+    site_id = validate_site_id(site_id)
+    validate_confirmation(confirm, "update switchport config", dry_run)
+    logger = get_logger(__name__, settings.log_level)
+
+    if not device_id_or_name or not device_id_or_name.strip():
+        raise ValidationError("Device ID or name cannot be empty")
+    if isinstance(port_number, bool) or not isinstance(port_number, int) or port_number < 1:
+        raise ValidationError("port_number must be a positive 1-based port index")
+
+    if forward is not None:
+        valid_forwards = ["all", "native", "customize", "disabled"]
+        if forward not in valid_forwards:
+            raise ValidationError(
+                f"Invalid forward mode '{forward}'. Must be one of: {valid_forwards}"
+            )
+    if tagged_vlan_mgmt is not None and tagged_vlan_mgmt not in VALID_TAGGED_VLAN_MGMT:
+        raise ValidationError(
+            f"Invalid tagged VLAN management '{tagged_vlan_mgmt}'. "
+            f"Must be one of: {VALID_TAGGED_VLAN_MGMT}"
+        )
+
+    optional_fields: dict[str, Any] = {
+        "portconf_id": portconf_id,
+        "name": name,
+        "poe_mode": poe_mode,
+        "op_mode": op_mode,
+        "speed": speed,
+        "autoneg": autoneg,
+        "full_duplex": full_duplex,
+        "native_networkconf_id": native_networkconf_id,
+        "tagged_vlan_mgmt": tagged_vlan_mgmt,
+        "tagged_networkconf_ids": tagged_networkconf_ids,
+        "excluded_networkconf_ids": excluded_networkconf_ids,
+        "voice_networkconf_id": voice_networkconf_id,
+        "forward": forward,
+        "dot1x_ctrl": dot1x_ctrl,
+        "lldpmed_enabled": lldpmed_enabled,
+    }
+    changes = {key: value for key, value in optional_fields.items() if value is not None}
+    if not changes:
+        raise ValidationError("No port configuration updates provided")
+
+    if coerce_bool(dry_run):
+        return {
+            "dry_run": True,
+            "operation": "update_switchport_config",
+            "site_id": site_id,
+            "device_id_or_name": device_id_or_name,
+            "port_number": port_number,
+            "changes": changes,
+        }
+
+    async with UniFiClient(settings) as client:
+        await client.authenticate()
+
+        response = await client.get(f"/ea/sites/{site_id}/stat/device")
+        all_devices: list[dict[str, Any]] = (
+            response if isinstance(response, list) else response.get("data", [])
+        )
+        device = _find_device_by_id_or_name(all_devices, device_id_or_name)
+        if not device:
+            raise ResourceNotFoundError("device", device_id_or_name)
+
+        existing_overrides: list[dict[str, Any]] = [
+            dict(override) for override in device.get("port_overrides", [])
+        ]
+        existing_port_override = next(
+            (
+                override
+                for override in existing_overrides
+                if override.get("port_idx") == port_number
+            ),
+            None,
+        )
+        port_table = device.get("port_table")
+        if (
+            port_table is not None
+            and not _port_table_contains(port_table, port_number)
+            and existing_port_override is None
+        ):
+            raise ResourceNotFoundError(
+                "switch_port", f"{device.get('_id', device_id_or_name)}:{port_number}"
+            )
+
+        merged_port_override = {
+            **(existing_port_override or {}),
+            "port_idx": port_number,
+            **changes,
+        }
+        final_overrides = _merge_device_port_overrides(
+            existing_overrides, [merged_port_override], merge=True
+        )
+
+        resolved_id = str(device["_id"])
+        await _apply_native_port_plan(client, settings, site_id, device, final_overrides)
+        observed_state = await _verify_device_port_overrides(
+            client, site_id, resolved_id, [{"port_idx": port_number, **changes}]
+        )
+
+    verified_device = observed_state["device"]
+    observed_overrides = observed_state["overrides"]
+    observed_port = next(
+        (override for override in observed_overrides if override.get("port_idx") == port_number),
+        None,
+    )
+
+    logger.info(
+        sanitize_log_message(
+            f"Updated switchport config for device '{resolved_id}' "
+            f"port {port_number} in site '{site_id}'"
+        )
+    )
+
+    return {
+        "device_id": verified_device.get("_id"),
+        "device_name": verified_device.get("name"),
+        "port_number": port_number,
+        "updated_fields": sorted(changes.keys()),
+        "port_override": observed_port,
+        "port_overrides": observed_overrides,
+    }
