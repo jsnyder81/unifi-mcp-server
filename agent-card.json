@@ -57,7 +57,7 @@
       "For destructive skills, supply confirm=true and optional dry_run=true for preview."
     ],
     "readOnly": false,
-    "readToolCount": 219,
+    "readToolCount": 220,
     "resourceCount": 6,
     "resources": [
       {
@@ -721,6 +721,13 @@
         "destructive": false,
         "reason": "Mutating controller state requires explicit confirmation.",
         "sensitiveFields": [],
+        "toolName": "update_switchport_config"
+      },
+      {
+        "confirmationLevel": "required",
+        "destructive": false,
+        "reason": "Mutating controller state requires explicit confirmation.",
+        "sensitiveFields": [],
         "toolName": "update_protect_chime"
       },
       {
@@ -1213,9 +1220,9 @@
         "toolName": "health_check"
       }
     ],
-    "toolCount": 375,
+    "toolCount": 377,
     "toolsManifestUrl": "/a2a/discover",
-    "writeToolCount": 103
+    "writeToolCount": 104
   },
   "name": "unifi-mcp-server",
   "preferredTransport": "HTTP+JSON",
@@ -14101,6 +14108,59 @@
         "type": "object"
       },
       "name": "get_switch_stack",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "description": "Get the effective configuration for a single switch port.\n\nJoins the device's ``port_table`` and ``port_overrides`` entries from\n``stat/device`` with the port's ``rest/portconf`` profile so callers see\nboth device-level overrides and profile-governed settings in one response.",
+      "examples": [
+        {
+          "arguments": {
+            "device_id_or_name": "example-device_id_or_name",
+            "port_number": 1,
+            "site_id": "example-id"
+          },
+          "tool": "get_switchport_config"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "controller": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Controller to run against (see list_controllers). Defaults to the controller chosen with select_controller, then the server default."
+          },
+          "device_id_or_name": {
+            "description": "Switch ID, external UUID, MAC address, name, or IP",
+            "type": "string"
+          },
+          "port_number": {
+            "description": "1-based switch port number",
+            "type": "integer"
+          },
+          "site_id": {
+            "description": "Site identifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "site_id",
+          "device_id_or_name",
+          "port_number"
+        ],
+        "type": "object"
+      },
+      "name": "get_switchport_config",
       "outputSchema": {
         "additionalProperties": true,
         "type": "object"
@@ -29567,6 +29627,271 @@
         "type": "object"
       },
       "name": "update_site_to_site_vpn",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "description": "Update a single switch port's override configuration (read-modify-write).\n\nReads the device record, merges only the fields explicitly supplied by the\ncaller into the target port's entry in ``port_overrides`` while preserving\nuntouched fields on that port and all other ports, PUTs the device record\nback via ``rest/device/{device_id}``, and verifies requested fields via\n``stat/device`` read-back.",
+      "examples": [
+        {
+          "arguments": {
+            "confirm": true,
+            "device_id_or_name": "example-device_id_or_name",
+            "dry_run": true,
+            "port_number": 1,
+            "site_id": "example-id"
+          },
+          "tool": "update_switchport_config"
+        }
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "autoneg": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Auto-negotiation enabled"
+          },
+          "confirm": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": false,
+            "description": "Must be true to apply the change (required unless dry_run)"
+          },
+          "controller": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Controller to run against (see list_controllers). Defaults to the controller chosen with select_controller, then the server default."
+          },
+          "device_id_or_name": {
+            "description": "Switch ID, external UUID, MAC address, name, or IP",
+            "type": "string"
+          },
+          "dot1x_ctrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "802.1X control mode override"
+          },
+          "dry_run": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": false,
+            "description": "Preview the change without opening a client or writing"
+          },
+          "excluded_networkconf_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Excluded network configuration IDs (replaces list)"
+          },
+          "forward": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Legacy forwarding mode (all, native, customize, disabled)"
+          },
+          "full_duplex": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Full duplex mode"
+          },
+          "lldpmed_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "LLDP-MED enabled override"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Port display name / label"
+          },
+          "native_networkconf_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Native network configuration ID override"
+          },
+          "op_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Port operating mode (e.g., switch, mirror, aggregate, off)"
+          },
+          "poe_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "PoE mode override (auto, off, pasv24, passthrough)"
+          },
+          "port_number": {
+            "description": "1-based switch port number",
+            "type": "integer"
+          },
+          "portconf_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Port profile ID to assign"
+          },
+          "site_id": {
+            "description": "Site identifier",
+            "type": "string"
+          },
+          "speed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fixed port speed in Mbps"
+          },
+          "tagged_networkconf_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tagged network configuration IDs (replaces list)"
+          },
+          "tagged_vlan_mgmt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tagged VLAN management (auto, block_all, custom)"
+          },
+          "voice_networkconf_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Voice network configuration ID override"
+          }
+        },
+        "required": [
+          "site_id",
+          "device_id_or_name",
+          "port_number"
+        ],
+        "type": "object"
+      },
+      "name": "update_switchport_config",
       "outputSchema": {
         "additionalProperties": true,
         "type": "object"

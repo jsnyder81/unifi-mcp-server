@@ -1114,6 +1114,71 @@ preview = await mcp.call_tool("set_device_port_native_network", {
 })
 ```
 
+#### `get_switchport_config`
+
+Get the effective configuration for a single switch port by joining the device's `port_table` and `port_overrides` entries from `stat/device` with the port's `rest/portconf` profile. Reports whether the port has device-level overrides (`has_override`, `config_source`, `override_fields`) or is purely profile-driven.
+
+**Parameters:**
+
+- `site_id` (string, required): Site identifier
+- `device_id_or_name` (string, required): Switch ID, external UUID, MAC address, exact device name, or IP address
+- `port_number` (integer, required): 1-based switch port number
+
+**Returns:**
+Object containing device metadata (`device_id`, `device_name`, `device_mac`, `device_model`), `port_number`, override indicators (`has_override`, `config_source`, `override_fields`), effective port fields (`portconf_id`, `profile_name`, `name`, `enabled`, `op_mode`, `poe_mode`, `native_networkconf_id`, `tagged_vlan_mgmt`, `tagged_networkconf_ids`, `excluded_networkconf_ids`, `voice_networkconf_id`, `forward`, `autoneg`, `speed`, `full_duplex`, `dot1x_ctrl`, `lldpmed_enabled`), live status (`up`, `media`, `is_uplink`, `port_poe`, `poe_enable`), and raw `override` and `profile` records. Raises `ResourceNotFoundError` if the device or port is not found.
+
+**Example:**
+
+```python
+port = await mcp.call_tool("get_switchport_config", {
+    "site_id": "default",
+    "device_id_or_name": "Core Switch",
+    "port_number": 2
+})
+```
+
+#### `update_switchport_config`
+
+Update a single switch port's override configuration using read-modify-write via `rest/device/{device_id}`. Merges only the fields explicitly provided into that port's override entry (preserving untouched fields on the target port and all other ports), writes the updated device record, and verifies requested fields via `stat/device` read-back. Dry runs return a preview payload without opening a controller client.
+
+**Parameters:**
+
+- `site_id` (string, required): Site identifier
+- `device_id_or_name` (string, required): Switch ID, external UUID, MAC address, exact device name, or IP address
+- `port_number` (integer, required): 1-based switch port number
+- `portconf_id` (string, optional): Port profile ID to assign
+- `name` (string, optional): Port display name / label
+- `poe_mode` (string, optional): PoE mode override (`auto`, `off`, `pasv24`, `passthrough`)
+- `op_mode` (string, optional): Port operating mode (e.g., `switch`, `mirror`, `aggregate`, `off`)
+- `speed` (integer, optional): Fixed port speed in Mbps
+- `autoneg` (boolean, optional): Auto-negotiation enabled
+- `full_duplex` (boolean, optional): Full duplex mode
+- `native_networkconf_id` (string, optional): Native network configuration ID override
+- `tagged_vlan_mgmt` (string, optional): Tagged VLAN management (`auto`, `block_all`, `custom`)
+- `tagged_networkconf_ids` (list[string], optional): Tagged network configuration IDs (replaces list)
+- `excluded_networkconf_ids` (list[string], optional): Excluded network configuration IDs (replaces list)
+- `voice_networkconf_id` (string, optional): Voice network configuration ID override
+- `forward` (string, optional): Legacy forwarding mode (`all`, `native`, `customize`, `disabled`)
+- `dot1x_ctrl` (string, optional): 802.1X control mode override
+- `lldpmed_enabled` (boolean, optional): LLDP-MED enabled override
+- `confirm` (boolean, required): Must be `true` to apply (required unless `dry_run`)
+- `dry_run` (boolean, optional): Preview the change without opening a client or writing
+
+**Returns:**
+Dry-run preview (`dry_run`, `operation`, `site_id`, `device_id_or_name`, `port_number`, `changes`) or verified update result (`device_id`, `device_name`, `port_number`, `updated_fields`, `port_override`, `port_overrides`). Verification failure raises `ValidationError` noting that the write was applied and state was not rolled back.
+
+**Example:**
+
+```python
+result = await mcp.call_tool("update_switchport_config", {
+    "site_id": "default",
+    "device_id_or_name": "Core Switch",
+    "port_number": 2,
+    "poe_mode": "off",
+    "confirm": True
+})
+```
+
 #### `get_device_details`
 
 Get detailed information for a specific device.

@@ -44,7 +44,9 @@ All tools require `local` API mode unless noted.
 | `delete_port_profile` | Delete a port profile |
 | `get_device_by_mac` | Find a switch by its MAC address |
 | `get_device_port_overrides` | Get per-port configuration overrides on a switch |
+| `get_switchport_config` | Get effective configuration (overrides joined with profile) for one switch port |
 | `set_device_port_overrides` | Apply per-port profile or PoE overrides |
+| `update_switchport_config` | Update override settings for one switch port (read-modify-write with dry-run) |
 | `set_device_port_native_network` | Set one port's native network with an existing suitable profile |
 
 ## Switching & Stacking
