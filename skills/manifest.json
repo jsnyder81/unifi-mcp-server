@@ -13,7 +13,7 @@
     "destructive": "Changes controller state in a way that can interrupt service or lock an operator out. Off unless the session allows writes.",
     "fleet": "Reads across controllers. Needs a fleet registry."
   },
-  "version": "0.12.0",
+  "version": "0.14.0",
   "pluginDescription": "Operate UniFi Network, UniFi Protect and the UniFi cloud APIs through the UniFi MCP Server. Ships the operator skills for network, devices, security, system, Protect, fleet and safe-change workflows.",
   "author": {
     "name": "enuno",
@@ -130,6 +130,7 @@
           "locate_device",
           "run_speed_test",
           "set_ap_radio_channel",
+          "set_device_port_native_network",
           "set_device_port_overrides",
           "update_port_profile"
         ]
@@ -216,6 +217,7 @@
           "remove_dhcp_reservation"
         ],
         "read": [
+          "get_client_ap_lock",
           "get_client_details",
           "get_client_statistics",
           "get_dhcp_reservation",
@@ -226,6 +228,7 @@
           "get_voucher",
           "get_wlan_statistics",
           "list_active_clients",
+          "list_ap_groups",
           "list_client_connection_events",
           "list_dhcp_reservations",
           "list_vlans",
@@ -237,12 +240,14 @@
         ],
         "write": [
           "authorize_guest",
+          "clear_client_ap_lock",
           "create_dhcp_reservation",
           "create_network",
           "create_vouchers",
           "create_wlan",
           "limit_bandwidth",
           "reconnect_client",
+          "set_client_ap_lock",
           "unblock_client",
           "update_dhcp_reservation",
           "update_dns_filter",
@@ -263,11 +268,14 @@
           "remove_dhcp_reservation"
         ],
         "read": [
+          "get_device_port_overrides",
           "get_lag_details",
+          "get_mdns_proxy_settings",
           "get_network_details",
           "get_site_to_site_vpn",
           "get_subnet_info",
           "get_wlan_statistics",
+          "list_ap_groups",
           "list_switch_stacks",
           "list_traffic_routes",
           "list_vlans",
@@ -282,6 +290,8 @@
           "create_dhcp_reservation",
           "create_dynamic_dns",
           "create_network",
+          "create_wlan",
+          "set_device_port_native_network",
           "set_device_port_overrides",
           "update_dns_filter",
           "update_network",
@@ -356,9 +366,12 @@
           "create_protect_external_arm_profile",
           "create_protect_live_view",
           "enable_protect_alarm",
+          "goto_protect_camera_preset",
           "ingest_pos_transaction",
           "play_protect_siren",
           "send_protect_alarm_webhook",
+          "start_protect_camera_patrol",
+          "stop_protect_camera_patrol",
           "stop_protect_siren",
           "stop_protect_speaker_siren",
           "test_protect_siren_sound",

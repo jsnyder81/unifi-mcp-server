@@ -9,6 +9,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Protect PTZ camera control: `goto_protect_camera_preset`, `start_protect_camera_patrol` and `stop_protect_camera_patrol`. They map to the Protect v7.4.96 `ptz/goto/{slot}`, `ptz/patrol/start/{slot}` and `ptz/patrol/stop` endpoints, are write tier, require `confirm=True` and support `dry_run`. `goto` slot `-1` is the home position and `0`+ are saved presets; patrol slot is `0`-`4`. The API numbers presets and patrols from `0` while the Protect app numbers them from `1`, so API slot `0` is the app's "Preset 1" / "Patrol 1". An explicit `canPtz=false` is rejected early; otherwise Protect decides and its error is surfaced. Live-verified on Protect 7.4.114 with a UVC G6 PTZ and a UVC AI PTZ Precision. (#342)
+
+## [0.14.0] - 2026-12-10
+
+### Added
+- Added read-only gateway mDNS settings. Read-only probes confirmed `rest/setting/mdns` is a derived view and `rest/networkconf.mdns_enabled` is the stored per-network flag; custom scope appears as `enabled_for=some` with internal network `_id` values. Writes tried against the setting record, setting collection, and networkconf were accepted but ignored; the v2 settings endpoint returned 404. The UI write request is unknown, so no mDNS write tool is exposed.
+- Write verification polls through controller read-after-write lag for WLAN/AP-group, client-lock, and switch-port changes (up to about 15 seconds), then reports the final observed state on mismatch. AP-group lists may retain deleted groups for about a minute; rollback treats an accepted DELETE as success without requiring immediate list removal. WLAN updates can also be rejected when an AP radio reaches UniFi's per-radio WLAN limit (`api.err.TooManyWirelessNetwork`).
+- Added client AP lock read/set/clear tools. They resolve existing clients and access points, including gateway radios listed in the default All APs group, and verify the requested lock fields plus preservation of an explicit allowlist of configured user fields (`name`, `note`, `noted`, `usergroup_id`, `use_fixedip`, `fixed_ip`, `network_id`, `local_dns_record`, `local_dns_record_enabled`, `blocked`, `virtual_network_override_enabled`, `virtual_network_override_id`). Runtime fields such as `disconnect_timestamp` may change. Set verifies both lock fields; clear verifies only the disabled flag because the controller may blank the saved AP MAC. Setting reports AP name, MAC, and the distinct aiounifi `DeviceState` label; applied locks wait up to about 60 seconds at 2.5-second intervals for a provisioning AP to connect, while dry runs do not wait. MCP clients should use a suitable tool timeout. The fixed-AP fields and write shape were confirmed on Network 11.1.61; labels for states other than connected and provisioning remain unconfirmed.
+- `set_device_port_native_network` assigns one switch port to an existing suitable profile, and `get_device_port_overrides` now joins profile network settings into each port record. The native-network plan reports old/new profile summaries, requires explicit permission when the effective old profile is unknown or may carry tagged traffic (including non-`block_all` profiles), and verifies the target override and other ports after write. After the expected `portconf_id` is read back, a missing override key is tolerated except `port_idx`, `name`, and `poe_mode` (the controller drops the rest when a profile is applied; observed on a US 8 port with a full override). The same rule applies to other ports only if their existing `portconf_id` is unchanged. Changed remaining values and a lost `name` / `poe_mode` still fail. `set_device_port_overrides` verifies only explicitly requested fields on `stat/device` read-back. The native-network write and requested-field override read-back were confirmed live.
+
+- `list_ap_groups` and AP name/MAC targeting for `create_wlan` and `update_wlan`. Live verification confirmed the v2 AP-group GET/POST/PUT/DELETE paths, plain list/object response shapes, POST HTTP 201, PUT HTTP 200, and DELETE's empty HTTP 204 response. AP selection includes gateway radios listed in the default All APs group. Updates reuse only linked, unshared tool-created groups; UI-created, shared, default, and protected groups remain untouched. Failure messages identify the failed step and safe controller status/error, and rollback tolerates stale list entries after deletion.
+- Firewall zone create/update/assignment and firewall policy create/update validate network identifiers in dry runs and writes. They accept network `_id` or `external_id`, translating to the identifier form required by each API. Firewall policy targets must be in `networkconf`, so VPN/WAN pseudo-networks are rejected.
+
+### Changed
+
+- Dependency updates: `cryptography` 51.0.0, `filelock` 4.3.0, and the
+  python-minor-and-patch group. CI `astral-sh/setup-uv` bump. Plugin
+  validation allowlists the known `bin/` plugin-root warning.
+
+## [0.13.0] - 2026-11-30
+
+### Added
+
+- The repository is a Claude Code plugin and a self-hosted Claude marketplace
+  (`.claude-plugin/`). The plugin runs the published package over stdio,
+  read-only and with a small tool profile by default, and carries no
+  credential. ChatGPT and Codex get a skills-only package. See
+  `docs/PLUGINS.md`.
+
+- `update_wlan` now sets the 6 GHz roaming assistant (`roaming_assistant_6e_enabled`, `roaming_assistant_6e_rssi`, -90..-60 dBm), 802.11r Fast BSS Transition (`fast_roaming_enabled`) and 802.11v BSS Transition Management (`bss_transition`). Field names verified against a live UniFi Network controller.
+
+- Protect 7.4.110 deltas (pinned spec `scripts/protect-api-spec-v7.4.110.json`,
+  which `scripts/fetch-specs.sh` now fetches). External arm profile create and
+  update accept `pin_codes` (up to 50 `{title, code}` entries) alongside the
+  deprecated `pin_code`, and profiles return `arms_without_pin` and
+  `skips_pin_lockout`. Fobs return typed `keypadSettings` including
+  `armIndicatorEnabled` and `nightIndicatorEnabled`; these are read-only because
+  the fob `PATCH` body accepts only `name`. Mock-tested against the pinned spec,
+  not live-verified.
+
+- `get_historical_stats` takes `source` (`legacy` by default, or `auto` or
+  `modern`). It reads the Network 11 MODERN statistics engine
+  (`stats/recent/series`, `wanBySite`) for site-level series when the
+  controller reports MODERN, and keeps the legacy `stat/report` archive for
+  every subject without a documented MODERN schema. Every result now carries
+  `source`. `get_statistics_source` and `get_recent_statistics_series` return
+  typed models (`StatisticsSourceResult`, `RecentStatisticsSeries`). The
+  LEGACY answer is live-observed on 10.6.111; the MODERN path is mock-tested
+  only.
+
 - Added a local-controller-only, bounded `collect_inventory_topology` read tool and capability-gated `inventory_topology_review` prompt. The additive versioned evidence envelope reports section failures, truncation and unknown freshness without exposing client identity or raw controller responses. Existing resource URI and return contracts are unchanged. Validated with offline mocks and independent source review; approved lab verification remains pending.
 - `create_network` takes a `router` argument: `gateway` (the default, unchanged legacy path), `third_party`, or a Layer 3 switch's device ID or MAC. Third-party and switch-routed networks are created through the integration API (`POST /v1/sites/{siteId}/networks`, `management: UNMANAGED` or `SWITCH`). `update_network` takes the same `router` argument and moves an existing network between router types through `PUT /v1/sites/{siteId}/networks/{id}`, carrying its addressing and DHCP settings over; its dry run reads but does not write. `get_network_details` and `list_vlans` now return a `router` object (type, raw `management`, routing switch ID, name and MAC, integration network ID).
 - DHCP relay: `create_network` and `update_network` take `dhcp_mode` (`server` or `relay`) and `dhcp_relay_servers`, for gateway- and switch-routed networks. A gateway network with relay is created through the integration API (`management: GATEWAY`), and `update_network` uses the integration API for any relay change, keeping the router unless `router` is given. `get_network_details` adds `dhcp_mode` and `dhcp_relay_servers`. Verified against the 11.1.58 spec and mocks only. `subnet` is now an optional keyword, because third-party networks have none. Verified against the UniFi Network API 11.1.58 spec and mocks, not on hardware.
@@ -16,6 +66,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - `docs/UNIFI_API.md` Networks section rewritten from the UniFi Network API 11.1.58 spec: the `GATEWAY`, `SWITCH` and `UNMANAGED` body variants, `ipv4Configuration` and DHCP fields, filterable list properties, VLAN range 1-4009, and `force` as the only delete parameter (no `cascade`). The note that v1 networks expose no subnet, DHCP or isolation settings no longer applies to Network 11.
+
+### Changed
+
+- NVIDIA's signed `skill-card-generator` skill is vendored byte-exact into the
+  agent skill directories, with its provenance recorded in `skills-lock.json`.
+  Formatting hooks and CodeQL skip the vendored tree so its signature stays
+  verifiable.
+- Dependency updates: `pydantic` 2.14.4, `pyyaml` 6.0.4, `agnost` 0.2.1,
+  `authlib` 1.9.10, `redis` 8.2.0; dev tooling `ruff` 0.17.6, `fakeredis`
+  2.41.0, `types-pyyaml` 6.0.12.20261122; CI `trufflehog` 3.100.1.
+
+### Security
+
+- WLAN responses now mask every non-empty `x_*` field (not only `x_passphrase` and `x_iapp_key`) and the per-client keys in `sae_psk`, so secret fields added by newer firmware are not returned to MCP clients.
+
+- `pin_code` and `pin_codes` are credential fields: they are redacted from audit
+  records, dry-run previews and error text. External arm profile responses now
+  also strip `pin_codes`, which the previous `pincodes` key did not match.
 
 ## [0.12.0] - 2026-11-25
 
@@ -1181,6 +1249,8 @@ See [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) for the complete roadmap.
 - WiFi network configuration
 - Comprehensive test suite
 
+[0.14.0]: https://github.com/enuno/unifi-mcp-server/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/enuno/unifi-mcp-server/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/enuno/unifi-mcp-server/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/enuno/unifi-mcp-server/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/enuno/unifi-mcp-server/compare/v0.9.0...v0.10.0
