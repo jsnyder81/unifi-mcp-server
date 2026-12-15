@@ -6,6 +6,7 @@ from fastmcp import FastMCP
 
 from ..access import ROLES, PermissionDeniedError, Principal, request_principal
 from ..config import APIType
+from ..tool_registry import annotations_for_tier, tool_tier
 from .registry import ControllerProfile
 from .router import FleetRouter
 
@@ -96,5 +97,5 @@ def register_fleet_tools(mcp: FastMCP, router: FleetRouter) -> list[str]:
 
     tools = (list_controllers, select_controller, get_active_controller)
     for tool in tools:
-        mcp.tool()(tool)
+        mcp.tool(annotations=annotations_for_tier(tool_tier(tool)))(tool)
     return [tool.__name__ for tool in tools]

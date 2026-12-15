@@ -16,7 +16,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from ..access import current_principal
 from ..config import APIType, Settings
-from ..tool_registry import TOOL_TIERS, _make_tool_wrapper
+from ..tool_registry import TOOL_TIERS, _make_tool_wrapper, annotations_for_tier
 from ..utils.audit import get_audit_logger
 from ..utils.audit_verify import ChainKeyMissingError
 from ..utils.exceptions import ValidationError
@@ -529,7 +529,7 @@ def register_admin_tools(mcp: FastMCP, registry: PostgresRegistry, settings: Set
     tools = build_admin_tools(registry) + build_token_tools(TokenStore(registry.store.engine))
     audit_tools = build_audit_tools(registry, settings)
     for tool in tools + audit_tools:
-        mcp.tool()(
+        mcp.tool(annotations=annotations_for_tier("fleet-admin"))(
             _make_tool_wrapper(
                 tool,
                 settings,

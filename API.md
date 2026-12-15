@@ -640,6 +640,19 @@ Tools are executable functions that perform actions on the UniFi Controller.
 - **Read-only Tools:** Read-only operations for querying network information
 - **Mutating Tools:** Mutating operations with safety mechanisms (confirm + dry-run)
 
+### Tool Annotations
+
+Every registered MCP tool carries standard MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) derived directly at registration time from the server's risk-tier classification (`src/tool_registry.py`):
+
+| Risk Tier | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+|-----------|----------------|-------------------|------------------|-----------------|
+| `read` | `true` | `false` | `true` | `true` |
+| `write` | `false` | `false` | `false` | `true` |
+| `destructive` | `false` | `true` | `false` | `true` |
+| `fleet-admin` | `false` | `true` | `false` | `true` |
+
+Annotations are a pure function of the tool's risk tier so client-visible hints stay aligned with server-side authorization and read-only enforcement. Parameters such as `dry_run` and `confirm` do not alter a tool's annotations: a write tool with a `dry_run` preview mode remains write-tier.
+
 ### Health Check
 
 #### `health_check`

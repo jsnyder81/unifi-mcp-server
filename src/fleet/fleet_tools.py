@@ -29,7 +29,7 @@ from fastmcp import FastMCP
 
 from ..access import ROLES, Principal, request_principal
 from ..config import Settings
-from ..tool_registry import TOOL_TIERS, _make_tool_wrapper
+from ..tool_registry import TOOL_TIERS, _make_tool_wrapper, annotations_for_tier
 from ..utils.exceptions import ValidationError
 from ..utils.tool_kind import read_tool
 from .db.snapshots import FleetStatus, SnapshotStore
@@ -605,7 +605,9 @@ def register_fleet_read_tools(
         tools += build_snapshot_tools(registry, snapshots, settings)
     names = []
     for tool in tools:
-        mcp.tool()(_make_tool_wrapper(tool, settings, routed=False, tier="read", module="fleet"))
+        mcp.tool(annotations=annotations_for_tier("read"))(
+            _make_tool_wrapper(tool, settings, routed=False, tier="read", module="fleet")
+        )
         TOOL_TIERS[tool.__name__] = "read"
         names.append(tool.__name__)
     return names

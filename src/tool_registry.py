@@ -20,6 +20,7 @@ from typing import Annotated, Any, cast
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_context
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .access import ROLES, PermissionDeniedError, Role, Tier, current_principal, request_principal
@@ -133,6 +134,42 @@ def tool_tier(fn: Any) -> Tier:
     if name in DESTRUCTIVE_TOOLS or name.startswith(_DESTRUCTIVE_PREFIXES):
         return "destructive"
     return "write"
+
+
+def annotations_for_tier(tier: Tier) -> ToolAnnotations:
+    """Return standard MCP tool annotations derived from a risk *tier*.
+
+    Annotations are a pure function of the server's risk-tier classification
+    so client-visible hints can never drift from server-side enforcement.
+    ``dry_run`` and ``confirm`` parameters do not alter the hints.
+
+    Args:
+        tier: Risk tier (``read``, ``write``, ``destructive``, or ``fleet-admin``).
+
+    Returns:
+        ``ToolAnnotations`` with ``readOnlyHint``, ``destructiveHint``,
+        ``idempotentHint``, and ``openWorldHint`` populated.
+    """
+    if tier == "read":
+        return ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        )
+    if tier == "write":
+        return ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=True,
+        )
+    return ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=True,
+        idempotentHint=False,
+        openWorldHint=True,
+    )
 
 
 def _audit_logger_for(settings: Any) -> AuditLogger | None:
@@ -659,8 +696,9 @@ def register_module_tools(
             # same public tool name.
             continue
 
-        mcp.tool()(tool_fn)
-        TOOL_TIERS[name] = tool_tier(obj)
+        tier = tool_tier(obj)
+        mcp.tool(annotations=annotations_for_tier(tier))(tool_fn)
+        TOOL_TIERS[name] = tier
         registered_names.add(name)
         METRICS.note_tool_registered()
         registered.append(name)

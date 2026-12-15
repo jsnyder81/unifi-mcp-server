@@ -34,7 +34,12 @@ from .prompts import register_prompts
 from .resources import ClientsResource, DevicesResource, NetworksResource, SitesResource
 from .resources import protect as protect_resource
 from .resources import site_manager as site_manager_resource
-from .tool_registry import TOOL_TIERS, register_module_tools
+from .tool_registry import (
+    TOOL_TIERS,
+    annotations_for_tier,
+    register_module_tools,
+    tool_tier,
+)
 from .tools import acls as acls_tools
 from .tools import application as application_tools
 from .tools import backups as backups_tools
@@ -926,7 +931,6 @@ if settings.api_type == APIType.LOCAL:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
 async def health_check() -> dict[str, str]:
     """Health check endpoint to verify server is running.
 
@@ -938,6 +942,9 @@ async def health_check() -> dict[str, str]:
         "version": _SERVER_VERSION,
         "api_type": settings.api_type.value,
     }
+
+
+mcp.tool(annotations=annotations_for_tier(tool_tier(health_check)))(health_check)
 
 
 # Debug passthrough: arbitrary GET or DELETE to any controller endpoint. Only
